@@ -109,11 +109,14 @@ def dense_scene(name, depth, K, shape):
                  for part in np.array_split(at, len(at) // 30000 + 1)]
         return np.concatenate(parts).astype(float)
 
-    v, u = np.mgrid[2:rows - 2:3, 2:cols - 2:3]
-    pixels = (np.c_[u.ravel(), v.ravel()] + .5) / ratio - .5
+    # One cloud point for every second photo pixel, so print stays readable in 3D.
+    step = max(2, round(max(h, w) / 600))
+    v, u = np.mgrid[step:h - step:step, step:w - step:step]
+    pixels = np.c_[u.ravel(), v.ravel()]
     # Networks smear depth across object edges. Hide those points from the cloud.
     slope = cv.morphologyEx(np.float32(depth), cv.MORPH_GRADIENT, np.ones((3, 3))) / depth
-    scene = Scene(name, K, depth_at, pixels[slope[v, u].ravel() < .03])
+    smeared = cv.resize(slope, (w, h), interpolation=cv.INTER_LINEAR)[v, u].ravel() > .03
+    scene = Scene(name, K, depth_at, pixels[~smeared])
     scene.dense = True
     return scene
 
