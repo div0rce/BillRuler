@@ -75,26 +75,42 @@ def align(photo, corners, passes):
         good &= np.linalg.norm((back - spots)[:,0], axis=1) < 1
         if good.sum() < 40:
             return
-        world = spots[good][:,0] * np.float32(size / FLAT)
-        pixels = cv.perspectiveTransform(moved[good], M)[:,0]
-        H, mask = cv.findHomography(world, pixels, cv.RANSAC, 5)
-        if H is None:
-            return
-        used = mask.ravel() > 0
-        corners = cv.perspectiveTransform(bill_plane[None], H)[0]
-        for ids, end in (([0,3], world[:,0] < size[0]/2), ([1,2], world[:,0] >= size[0]/2)):
-            if end.sum() < 25:
-                continue  # this end is covered, so keep the whole-bill guess
-            H, mask = cv.findHomography(world[end], pixels[end], cv.RANSAC, 3)
-            if H is not None and mask.sum() >= max(20, .5 * end.sum()):
-                corners[ids] = cv.perspectiveTransform(bill_plane[None], H)[0][ids]
-                used[np.flatnonzero(end)[mask.ravel() > 0]] = True
-    if used.sum() < max(40, .6 * len(used)):
+        before, after = spots[good][:,0], moved[good][:,0]
+        # Fit all spots first, then let each end correct it. A crease bends the bill,
+        # but on either side of it the paper is nearly flat.
+        whole, _ = soft_affine(before, after, np.ones(len(before)))
+        corners = flat_frame @ whole[:2] + whole[2]
+        used = np.zeros(len(before), bool)
+        for ids, middle in (([0,3], .25), ([1,2], .75)):
+            # Weights fade across the bill, so no spot switches sides suddenly.
+            near = np.exp(-((before[:,0] / FLAT[0] - middle) / .22) ** 2)
+            if near.sum() < 15:
+                used |= (near > .5) & (np.linalg.norm(before @ whole[:2] + whole[2] - after, axis=1) < 3)
+                continue  # this end is covered, so keep the whole-bill fit
+            end, miss = soft_affine(before, after, near)
+            corners[ids] = flat_frame[ids] @ end[:2] + end[2]
+            used |= (near > .5) & (miss < 3)
+        corners = cv.perspectiveTransform(np.float32(corners)[None], M)[0]
+    if used.sum() < max(40, .5 * len(used)):
         return  # spots disagree, so this is not a bill
     if not cv.isContourConvex(corners) or cv.contourArea(corners) < 3500:
         return
-    support = cv.contourArea(cv.convexHull(world[used])) / size.prod()
+    support = cv.contourArea(cv.convexHull(before[used])) / np.prod(FLAT)
     return cv.getPerspectiveTransform(corners, bill_plane), corners, support
+
+
+def soft_affine(before, after, trust):
+    """Least squares affine fit where bad points fade out. Returns (3x2 matrix, misses).
+
+    RANSAC's hard in-or-out cutoff flips between frames, which shows up as jitter.
+    """
+    A = np.c_[before, np.ones(len(before))]
+    miss = np.linalg.norm(after - before - np.median(after - before, axis=0), axis=1)
+    for spread in (20, 8, 4, 2, 2, 2):
+        weight = np.sqrt(trust) / (1 + (miss / spread) ** 2)
+        fit = np.linalg.lstsq(A * weight[:,None], after * weight[:,None], rcond=None)[0]
+        miss = np.linalg.norm(A @ fit - after, axis=1)
+    return fit, miss
 
 
 def locate(photo, previous):
