@@ -335,9 +335,6 @@ class Screen:
         for corner in base:
             line(view, [tip, corner], blue)
         line(view, base, blue, 2, True)
-        home = cv.perspectiveTransform(now.result[1].mean(0)[None, None], now.result[0])[0, 0]
-        away = np.linalg.norm(spot - [*home, 0])
-        write(view, f"Phone {away / 10:.0f} cm away", (11, size[1] - 12), blue, 14, 600)
         if wiggle:
             hand(view, size[0] / 2 - 90 * wiggle, size[1] * .8, min(1, 4 * (HINT - seconds + FLY), 4 * (seconds - FLY)))
             write(view, "Drag to turn", (size[0] / 2 - 42, size[1] * .8 + 50), WHITE, 15, 600)
