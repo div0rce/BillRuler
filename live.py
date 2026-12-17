@@ -15,7 +15,8 @@ from edges import PaperCorners
 from finder import Search, detect
 from lines import follow, objects, reacquire, relocate, remember, smooth_boxes
 from recover import learn, recheck
-from table import Table, above
+from guide import Capture
+from table import Table, above, pose
 from tracker import Shape, align, bill_plane, carry, extract, stabilize
 
 
@@ -27,6 +28,7 @@ class Live:
         self.want = "any"  # which ruler to look for: any, bill or card
         self.photo = None
         self.paused, self.running = False, True
+        self.capture = self.album = None  # photos being taken for COLMAP, and the finished folder
         self.todo = queue.Queue()  # clicks and keys, handled between two frames
         self.forget()
         if camera or photo is not None:
@@ -56,6 +58,15 @@ class Live:
 
     def pause(self):
         self.paused = not self.paused
+
+    def photograph(self):
+        """Start taking photos for COLMAP, or stop."""
+        self.capture = None if self.capture else Capture()
+
+    def reset(self):
+        """Remove the line and trust that the ruler lies on the table now."""
+        self.clear()
+        self.table = Table()
 
     def click(self, spot):
         """Add one end of the line. spot is in mm on the table."""
@@ -126,6 +137,8 @@ class Live:
         plane = card_plane if self.side == "card" else bill_plane
         self.result = self.table.update(before, photo, self.bill if found else None, plane)
         self.move_line(before, photo, old)
+        if self.capture and self.capture.look(raw, photo, self.result):
+            self.album, self.capture = self.capture.folder, None
         self.publish()
 
     def find_photo(self, photo):
@@ -213,7 +226,14 @@ class Live:
         if result and not lifted and time.time() - self.desk_time > 1:
             self.desk, self.next_desk = self.next_desk or (photo, result), (photo, result)
             self.desk_time = time.time()
+        eye = None
+        if result:
+            R, t, _ = pose(photo.shape, result[0])
+            eye = -R.T @ t  # where the phone is, in mm on the table
         self.now = SimpleNamespace(
             photo=photo, result=result, clicks=self.clicks, outline=outline, quad=quad, desk=self.desk,
             lost=self.saved[1][0] if self.lost and self.saved else None, paused=self.paused,
-            side=self.side if bill else None)
+            side=self.side if bill else None, eye=eye,
+            flat=bool(result and bill and self.table.proven and not lifted), resting=self.table.resting,
+            height=float(-quad[0][:, 2].mean()) if quad else 0,
+            note=self.capture.note() if self.capture else None)

@@ -34,7 +34,8 @@ class Table:
         self.H = None  # pixel -> mm on the table
         self.spots = np.zeros((0, 2), np.float32)  # spots we follow, in pixels
         self.places = np.zeros((0, 2), np.float32)  # where they are on the table, in mm
-        self.lifted = False
+        self.lifted = self.resting = False
+        self.proven = False  # has the bill lain still for 2 seconds? A hand cannot do that.
         self.corners = None  # where the bill was when we last checked, in mm on the table
         self.since = self.seeded = 0
         self.home = self.plane = self.side = None
@@ -87,11 +88,13 @@ class Table:
                     self.lifted = np.abs(corners - self.home).max() > 8
                 if np.abs(corners - self.corners).max() > 3:
                     self.corners, self.since = corners, now
-                still = now - self.since
-                if self.lifted and still > 1:
-                    # It stopped moving. Flat on the table again? After 4 seconds, believe it anyway.
+                self.resting = now - self.since > 1
+                if self.resting and not self.lifted:
+                    self.proven = now - self.since > 2 or self.proven
+                if self.lifted and (self.resting or not self.proven):
+                    # It stopped moving. Is it flat on the table again, or on top of something?
                     high = above(photo.shape, self.H, bill[0], plane)[:, 2]
-                    if still > 4 or np.abs(high).max() < 25:
+                    if np.abs(high).max() < 12 or not self.proven:
                         self.lifted = False
                 if not self.lifted:
                     self.rest(photo, bill, plane)
@@ -105,7 +108,8 @@ class Table:
     def rest(self, photo, bill, plane):
         """The bill lies on the table, so its matrix is the table's matrix."""
         if self.H is None or bill[3:4] != self.side:
-            self.corners, self.since, self.seeded, self.lifted, self.spots = plane, time.time(), 0, False, self.spots[:0]
+            self.corners, self.since, self.seeded, self.lifted, self.proven = plane, time.time(), 0, False, False
+            self.spots = self.spots[:0]
         moved = np.inf if self.H is None else np.abs(cv.perspectiveTransform(bill[1][None], self.H)[0] - plane).max()
         self.H, self.home, self.side = bill[0], plane, bill[3:4]
         # Learn the spots again now and then, but never while the bill is on the move.

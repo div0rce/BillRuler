@@ -21,9 +21,9 @@ NAMES = {"dollar": "$1 bill", "dollar_back": "$1 bill (back)", "hundred": "$100 
          "hundred_back": "$100 bill (back)", "card": "Card"}
 VIEWS = {"camera": "Camera", "overhead": "Overhead", "table": "3D"}
 HELP = [("Click", "measure between two points"), ("Click a small view", "make it the big one"),
-        ("Drag / scroll in 3D", "turn / zoom"), ("1  2  3", "camera, overhead, 3D"), ("S", "spin the 3D view"),
-        ("C", "use the bill or the card"), ("R", "clear the line"), ("Space", "pause"),
-        ("V", "save a photo"), ("M", "compare with COLMAP, DA3 and VGGT"), ("Q", "quit")]
+        ("Drag / scroll in 3D", "turn / zoom"), ("1  2  3", "camera, overhead, 3D"), ("G", "guided demo. Left and right arrow: back and skip"), ("S", "spin the 3D view"),
+        ("C", "use the bill or the card"), ("R", "start over: clear the line, find the table again"), ("Space", "pause"),
+        ("V", "save a photo"), ("M", "take photos and compare COLMAP, DA3 and VGGT"), ("Q", "quit")]
 
 
 def write(image, text, at, color=WHITE, size=16, weight=400):
@@ -200,7 +200,7 @@ class Screen:
         self.frame = None  # part of the table being shown
         self.yaw, self.pitch, self.zoom = .5, .95, 1.
         self.spin = self.help = self.moved = self.stale = False
-        self.drag = self.canvas = self.shown = self.opened = None
+        self.drag = self.canvas = self.shown = self.opened = self.note = None
         self.turned = False  # has the 3D view been dragged yet?
         self.places, self.matrices = {}, {}
 
@@ -221,8 +221,10 @@ class Screen:
         if self.canvas is None or self.canvas.shape != size:
             self.canvas = np.full(size, BACK, np.uint8)
 
-    def draw(self, now):
+    def draw(self, now, note=None):
         """Draw what changed since the last call. Returns False if nothing did."""
+        self.stale |= note != self.note
+        self.note = note
         seconds = time.time() - self.opened if self.opened else 0
         playing = now.result and (seconds < FLY + (0 if self.turned else HINT) or self.spin)
         fresh = now is not self.shown or self.stale or self.help
@@ -252,6 +254,8 @@ class Screen:
                 view = self.table(now, clicks, (w, h), seconds)
             write(view, VIEWS[name], (12, 24), (0, 0, 0), 15, 700)
             write(view, VIEWS[name], (11, 23), WHITE, 15, 700)
+            if note and not x:
+                self.strip(view, note)
             self.canvas[y:y+h, x:x+w] = view
         if fresh:
             self.bar(self.canvas[photo.shape[0]:], now)
@@ -259,6 +263,22 @@ class Screen:
             self.keys()
             self.stale = True
         return True
+
+    def strip(self, view, note):
+        """One instruction at the bottom of the big view."""
+        title, more, part, done = note
+        h, w = view.shape[:2]
+        area = view[h-74:]
+        area[:] = area // 6 + np.uint8([22, 20, 18])
+        cv.rectangle(area, (0, 0), (w, 3), (60, 56, 52), -1)
+        cv.rectangle(area, (0, 0), (int(w * part), 3), GREEN, -1)
+        x = 20
+        if done:
+            cv.circle(area, (34, 38), 15, GREEN, -1, cv.LINE_AA)
+            line(area, np.array([[27, 38], [32, 44], [42, 32]]), (20, 20, 20), 3)
+            x = 62
+        write(area, title, (x, 33), WHITE, 22, 700)
+        write(area, more, (x, 58), (200, 200, 200), 16)
 
     def camera(self, now, clicks, size):
         view, _ = render(now.photo, now.result, None, clicks, [], now.outline)
@@ -306,7 +326,7 @@ class Screen:
         away = np.linalg.norm(spot - [*home, 0])
         write(view, f"Phone {away / 10:.0f} cm away", (11, size[1] - 12), blue, 14, 600)
         if now.quad:
-            write(view, f"Bill {max(0, -now.quad[0][:, 2].mean()) / 10:.0f} cm above the table", (150, size[1] - 12), GREEN, 14, 600)
+            write(view, f"Bill {max(0, now.height):.0f} mm above the table", (150, size[1] - 12), GREEN, 14, 600)
         elif wiggle:
             hand(view, size[0] / 2 - 90 * wiggle, size[1] * .8, min(1, 4 * (HINT - seconds + FLY), 4 * (seconds - FLY)))
             write(view, "Drag to turn", (size[0] / 2 - 42, size[1] * .8 + 50), WHITE, 15, 600)
@@ -341,7 +361,7 @@ class Screen:
             write(bar, "Lay a $1 bill, a $100 bill or a bank card flat in view", (14, 46), GRAY, 22)
         text = NAMES.get(now.side, "Table remembered" if now.result else "Looking...")
         if now.quad:
-            text = "Ruler lifted"
+            text = f"Bill at {max(0, now.height):.0f} mm"
         text = "Paused" if now.paused else text
         w = bar.shape[1]
         cv.circle(bar, (w - 270, 40), 6, GREEN if now.side and not now.paused else (0, 190, 255), -1, cv.LINE_AA)

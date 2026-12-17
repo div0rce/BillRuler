@@ -10,17 +10,20 @@ screen.py draws, so the picture stays smooth even while a frame is being worked 
 import os
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 from pathlib import Path
 import cv2 as cv
 import numpy as np
 from finder import detect
+from guide import Guide
 from lines import follow, measure, objects, reacquire, relocate, remember, smooth_boxes
 from live import Live
 from screen import Screen, framing, overhead, render
 from tracker import bill_plane, extract, ref, size, stabilize
+
+
+LEFT, RIGHT = (63234, 2, 65361), (63235, 3, 65363)  # arrow keys on a Mac, then on Linux
 
 
 def saved_change(started):
@@ -107,6 +110,7 @@ def run(path):
         if photo is None:
             sys.exit("Cannot read photo")
     live, screen = Live(camera, photo), Screen()
+    guide = Guide(screen)
 
     def mouse(event, x, y, flags, data):
         spot = screen.mouse(event, x, y, flags)
@@ -119,8 +123,14 @@ def run(path):
     started = checked = time.time()
     while live.thread.is_alive():
         begin = time.time()
-        if live.now and screen.draw(live.now):
-            cv.imshow(title, screen.canvas)
+        if live.now:
+            guide.watch(live.now)
+            if screen.draw(live.now, live.now.note or guide.note()):
+                cv.imshow(title, screen.canvas)
+        if live.album:
+            # Enough photos. Compare the methods in their own program, so this window keeps running.
+            subprocess.Popen([sys.executable, str(Path(__file__).with_name("compare.py")), str(live.album)])
+            live.album, guide.photos_done = None, True
         # Reload with the new code whenever one of our files is saved.
         if camera and begin - checked > .5:
             checked = begin
@@ -128,7 +138,7 @@ def run(path):
                 print("Code changed, reloading", flush=True)
                 live.stop()
                 os.execv(sys.executable, [sys.executable, *sys.argv])
-        key = cv.waitKey(max(1, int(1000 * (begin + 1/60 - time.time()))))
+        key = cv.waitKeyEx(max(1, int(1000 * (begin + 1/60 - time.time()))))
         if key in (27, ord("q")) or live.now and cv.getWindowProperty(title, cv.WND_PROP_VISIBLE) < 1:
             break
         if key == 32:
@@ -136,7 +146,7 @@ def run(path):
         if key == ord("c"):
             live.ask(live.switch)
         if key == ord("r"):
-            live.ask(live.clear)
+            live.ask(live.reset)
         if ord("1") <= key <= ord("3"):
             screen.enlarge(("camera", "overhead", "table")[key - ord("1")])
         if key == ord("s"):
@@ -145,11 +155,14 @@ def run(path):
             screen.help = not screen.help
         if key == ord("v") and live.raw is not None:
             save_photo(live.raw)
-        if key == ord("m") and live.raw is not None:
-            # Compare the methods in their own program, so this window keeps running.
-            file = Path(tempfile.gettempdir()) / "billruler.png"
-            cv.imwrite(str(file), live.raw)
-            subprocess.Popen([sys.executable, str(Path(__file__).with_name("compare.py")), str(file)])
+        if key == ord("m") and camera:
+            live.ask(live.photograph)
+        if key == ord("g"):
+            guide.toggle()
+        if key in RIGHT:
+            guide.move(1)
+        if key in LEFT:
+            guide.move(-1)
     live.stop()
     cv.destroyAllWindows()
     if live.problem:
