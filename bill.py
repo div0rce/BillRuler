@@ -317,6 +317,13 @@ def run(path):
             scale = min(1, 800 / max(raw.shape[:2]))
             before, old = photo, result
             photo = cv.resize(raw, (0,0), fx=scale, fy=scale, interpolation=cv.INTER_LINEAR)
+            if before is not None and before.shape != photo.shape:
+                # The camera changed its picture size, so nothing from the last frame fits. Start over.
+                finder, shape = Search(), Shape()
+                before = old = result = where = side = None
+                boxes, misses = [], 10
+                clicks.clear()
+                anchor = memory = saved = lost = None
             found = None
             if camera is None:
                 found = detect(photo)
