@@ -85,6 +85,42 @@ def smooth_boxes(previous, current):
         yield box, length, width
 
 
+def follow(before, after, old, new, boxes, clicks):
+    # Track rectangle corners so even clicks on a blank interior move with it.
+    points = [p for box, _, _ in boxes for p in box] + clicks
+    if not points:
+        return [], []
+    pixels = cv.perspectiveTransform(np.float32(points)[:, None], np.linalg.inv(old[0]))
+    a, b = (cv.cvtColor(frame, cv.COLOR_BGR2GRAY) for frame in (before, after))
+    moved, ok, error = cv.calcOpticalFlowPyrLK(a, b, pixels, None)
+    back, returned, _ = cv.calcOpticalFlowPyrLK(b, a, moved, None)
+    valid = (ok & returned).ravel().astype(bool) & (error.ravel() < 25)
+    valid &= np.linalg.norm((back - pixels)[:, 0], axis=1) < 1.5
+    coords = cv.perspectiveTransform(moved, new[0])[:, 0]
+    predicted = []
+    tracked = [p if good else None for p, good in zip(coords[4*len(boxes):], valid[4*len(boxes):])]
+    for i, (box, length, width) in enumerate(boxes):
+        section = slice(4*i, 4*i+4)
+        good = valid[section]
+        if good.sum() < 3:
+            continue
+        transform, mask = cv.estimateAffinePartial2D(box[good], coords[section][good], ransacReprojThreshold=.08)
+        if transform is None or mask.sum() < 3:
+            continue
+        # A flat rigid object keeps its size in bill coordinates.
+        scale = np.linalg.norm(transform[0,:2])
+        if abs(scale - 1) > .08:
+            continue
+        rotation = transform[:,:2] / scale
+        center = transform[:,:2] @ box.mean(0) + transform[:,2]
+        shifted = np.float32((box - box.mean(0)) @ rotation.T + center)
+        predicted.append((shifted, length, width))
+        for j, point in enumerate(clicks):
+            if cv.pointPolygonTest(box, tuple(point), True) >= -.06:
+                tracked[j] = np.float32(rotation @ (point - box.mean(0)) + center)
+    return predicted, [] if any(p is None for p in tracked) else tracked
+
+
 def render(photo, result, top, clicks, boxes):
     if not result:
         return photo.copy(), "Show the full front of a flat $1 bill"
@@ -157,12 +193,19 @@ def run(path):
                 if not ok:
                     sys.exit("No camera frames received")
             scale = min(1, 800 / max(raw.shape[:2]))
+            before, old = photo, result
             photo = cv.resize(raw, (0,0), fx=scale, fy=scale)
             result = stabilize(result, detect(photo))
             if result and result[2] >= .32:
-                boxes = list(smooth_boxes(boxes, objects(photo, result)))
+                predicted, clicks = follow(before, photo, old, result, boxes, clicks)
+                boxes = list(smooth_boxes(predicted, objects(photo, result)))
+                for prediction in predicted:
+                    center = prediction[0].mean(0)
+                    if not any(cv.pointPolygonTest(box, tuple(center), False) >= 0 for box, _, _ in boxes):
+                        boxes.append(prediction)
             else:
                 boxes = []
+                clicks.clear()
         view, label = render(photo, result, top, clicks, boxes)
         if top:
             label = "B: return to click   " + label

@@ -63,3 +63,25 @@ new = [(np.roll(box, 2, axis=0)+.04, length+.04, width)]
 stable = next(smooth_boxes(old, new))
 assert np.max(abs(stable[0]-box)) < .01 and 0 < stable[1]-length < .01
 assert not list(smooth_boxes(old, []))
+
+from bill import follow
+def card(x):
+    frame = scene.copy()
+    frame[:280] = 150
+    cv.rectangle(frame,(x,40),(x+340,250),20,-1)
+    return cv.cvtColor(frame,cv.COLOR_GRAY2BGR)
+
+before = card(200)
+old = detect(before)
+boxes = list(objects(before, old))
+points = cv.perspectiveTransform(np.float32([[[270,125],[430,125]]]), old[0])[0]
+clicks = list(points)
+for x in [*range(220, 321, 20), *range(321, 331)]:
+    after = card(x)
+    new = detect(after)
+    boxes, clicks = follow(before, after, old, new, boxes, clicks)
+    assert len(boxes) == 1 and len(clicks) == 2
+    projected = cv.perspectiveTransform(np.float32([clicks]), np.linalg.inv(new[0]))[0]
+    assert np.allclose(projected, [[x+70,125],[x+230,125]], atol=2)
+    before, old = after, new
+assert follow(before, card(900), old, old, boxes, clicks) == ([], [])

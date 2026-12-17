@@ -6,7 +6,8 @@ on a plain contrasting surface. Green outlines the bill. Yellow boxes show estim
 dimensions in inches. Verify the outlines before trusting the numbers.
 
 Space pauses or resumes. Click two points in the camera view. B toggles the overhead
-view. R clears the line. Q exits. Keep the bill and object fixed relative to each other.
+view. R clears the line. Q exits. Slide the object on the same plane as the bill. The line follows visible rectangle
+corners or distinct features near your clicks. If tracking is lost, click again.
 The line follows coordinates relative to the bill. Weak feature coverage suppresses
 readings. Shadows, raised objects, clipped edges and glare can cause errors.
 
