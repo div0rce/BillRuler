@@ -15,12 +15,23 @@ sift = cv.SIFT_create(nfeatures=2000)
 keys, features = sift.detectAndCompute(cv.resize(ref, (800, 340)), None)
 inches = np.float32([k.pt for k in keys]) * size / [800, 340]
 
-# A smaller copy of the scan, with evened-out contrast and 500 sharp spots on it.
+
+def even(gray):
+    """Cancel uneven lighting: score each pixel against the pixels around it.
+
+    (pixel - local average) / local spread, so shadow and bright light look alike.
+    """
+    gray = cv.GaussianBlur(gray, (0, 0), 1).astype("f")
+    average = cv.GaussianBlur(gray, (0, 0), 12)
+    spread = np.sqrt(cv.GaussianBlur((gray - average) ** 2, (0, 0), 12))
+    return np.uint8(np.clip(128 + 48 * (gray - average) / (spread + 4), 0, 255))
+
+
+# A smaller copy of the scan with its lighting evened out, and 500 sharp spots on it.
 # align() looks for these spots in every frame.
 FLAT = (480, 204)
 flat_frame = np.float32(bill_plane / size * FLAT)
-even = cv.createCLAHE(2, (6, 3))
-flat_ref = even.apply(cv.resize(ref, FLAT, interpolation=cv.INTER_AREA))
+flat_ref = even(cv.resize(ref, FLAT, interpolation=cv.INTER_AREA))
 spots = cv.goodFeaturesToTrack(flat_ref, 500, .005, 7)
 
 
@@ -69,7 +80,7 @@ def align(photo, corners, passes):
     for _ in range(passes):
         # Flatten the bill, then see how far each spot moved from the scan.
         M = cv.getPerspectiveTransform(flat_frame, np.float32(corners))
-        flat = even.apply(cv.warpPerspective(gray, M, FLAT, flags=cv.INTER_LINEAR | cv.WARP_INVERSE_MAP))
+        flat = even(cv.warpPerspective(gray, M, FLAT, flags=cv.INTER_LINEAR | cv.WARP_INVERSE_MAP))
         moved, ok, _ = cv.calcOpticalFlowPyrLK(flat_ref, flat, spots, None, winSize=(25,25))
         back, returned, _ = cv.calcOpticalFlowPyrLK(flat, flat_ref, moved, None, winSize=(25,25))
         # Track there and back. A spot that was really found returns to its start.
