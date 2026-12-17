@@ -12,3 +12,9 @@ for i, end in enumerate(ticks[1:], 1):
     errors.append(abs(lengths / (5*i) - 1) * 100)
 print("Median error (%) corrected, baseline:", np.median(errors, axis=0))
 print("Within 5%:", (np.array(errors) <= 5).sum(axis=0))
+
+from depth import preview
+pair = preview(photo)
+assert pair.shape == (560, 1120, 3)
+assert np.array_equal(pair[:, :560], cv.resize(photo, (560, 560)))
+assert pair[32:, 560:].std() > 5

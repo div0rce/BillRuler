@@ -69,14 +69,15 @@ def show(photo):
 if __name__ == "__main__":
     path = sys.argv[1] if len(sys.argv) > 1 else str(Path(__file__).with_name("ruler.jpg"))
     if path == "camera":
+        from depth import preview
         camera = cv.VideoCapture(0)
         while True:
             ok, photo = camera.read()
             if not ok:
                 sys.exit("Cannot open camera")
-            cv.imshow("Space to capture", photo)
+            cv.imshow("Space to capture", preview(photo))
             key = cv.waitKey(20)
-            if key in (27, ord("q")):
+            if key in (27, ord("q")) or cv.getWindowProperty("Space to capture", cv.WND_PROP_VISIBLE) < 1:
                 sys.exit()
             if key == 32:
                 break
