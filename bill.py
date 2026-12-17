@@ -1,6 +1,8 @@
 """Find a $1 bill, follow it live, and measure anything lying flat beside it."""
 import os
+import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -9,10 +11,9 @@ import numpy as np
 from card import card_plane, find_card, follow_card
 from edges import PaperCorners
 from finder import Search, detect
+from screen import Screen, framing, overhead, render
 from recover import learn, recheck
 from tracker import Shape, align, bill_plane, carry, extract, ref, size, stabilize
-
-names = {"dollar": "$1 bill", "dollar_back": "$1 bill (back)", "hundred": "$100 bill", "hundred_back": "$100 bill (back)", "card": "Card"}
 
 
 def measure(detection, clicks):
@@ -154,55 +155,6 @@ def reacquire(previous, current, clicks):
     return []
 
 
-def overhead(photo, H):
-    """Inches -> screen matrix for a straight-down view that fits the whole photo."""
-    # Fit the visible plane once when B is pressed, then lock the framing.
-    h, w = photo.shape[:2]
-    frame = np.float32([[[0,0],[w,0],[w,h],[0,h]]])
-    depth = frame[0] @ H[2,:2] + H[2,2]
-    if depth.min() <= 0 <= depth.max():
-        return None
-    plane = cv.perspectiveTransform(frame, H)[0]
-    scale = min([w,h] / np.ptp(plane, axis=0))
-    x, y = [w/2,h/2] - scale * (plane.max(0) + plane.min(0))/2
-    return np.array([[scale,0,x],[0,scale,y],[0,0,1]])
-
-
-def render(photo, result, top, clicks, boxes, outline=bill_plane):
-    """Draw the bill, boxes and line. Returns the picture and the status text."""
-    if not result or (top is not None and result[2] < .32):
-        view = photo.copy() if top is None else np.zeros_like(photo)
-        return view, "Lay a $1 bill, a $100 bill or a bank card flat in view"
-    H, bill, support = result[:3]
-    h, w = photo.shape[:2]
-    if top is not None:
-        projection = top
-        view = cv.warpPerspective(photo, projection @ H, (w,h))
-    else:
-        projection = np.linalg.inv(H)
-        view = photo.copy()
-    def draw(points, color, text):
-        pts = cv.perspectiveTransform(np.float32([points]), projection)[0].round().astype(np.int32)
-        cv.polylines(view, [pts], len(pts)>2, color, 2, cv.LINE_AA)
-        cv.circle(view, pts[0], 3, color, -1)
-        if text:
-            pos = tuple(pts.mean(0).astype(int))
-            cv.putText(view, text, pos, 0, .52, (0,0,0), 4, cv.LINE_AA)
-            cv.putText(view, text, pos, 0, .52, color, 1, cv.LINE_AA)
-    draw(outline, (60,230,70), "")
-    if support < .32:
-        return view, "Weak match - move closer or reduce glare"
-    for box, length, width in boxes:
-        draw(box, (0,235,255), f"{length:.2f} x {width:.2f} in")
-    label = f"{names[result[3]]} found   Click two points on the same plane" if len(result) > 3 else "Bill found"
-    if clicks:
-        draw(clicks, (0,110,255), "")
-        if len(clicks) == 2:
-            distance = cv.norm(clicks[1]-clicks[0])
-            label = f"{distance:.2f} in   /   {distance*2.54:.2f} cm"
-    return view, label
-
-
 def saved_change(started):
     """True if our code was saved after we started and every file still parses."""
     files = list(Path(__file__).parent.glob("*.py"))
@@ -275,9 +227,9 @@ def run(path):
         raw = cv.imread(path)
         if raw is None:
             sys.exit("Cannot read photo")
-    title = "BillRuler | Space: pause/resume   B: overhead   A: auto boxes   C: bill/card   3: compare in 3D   V: save photo   R: reset   Q: quit"
+    title = "BillRuler"
+    screen = Screen()
     clicks = []
-    top = None
     anchor = None
     automatic = camera is None
     frozen = False
@@ -287,11 +239,12 @@ def run(path):
     count = 0
     def click(event, x, y, flags, data):
         nonlocal saved, lost, anchor, memory
-        if event == cv.EVENT_LBUTTONDOWN and result and result[2] >= .32 and top is None and y < photo.shape[0]:
+        point = screen.mouse(event, x, y, flags)
+        if point is not None and result and result[2] >= .32:
             if lost or len(clicks) == 2:
                 clicks.clear()
             saved = lost = None
-            clicks.append(cv.perspectiveTransform(np.float32([[[x,y]]]), result[0])[0,0])
+            clicks.append(point)
             anchor = remember(extract(photo), result[0], clicks, photo.shape)
             memory = learn(photo, result[0], clicks)
     cv.namedWindow(title, cv.WINDOW_AUTOSIZE)
@@ -393,17 +346,9 @@ def run(path):
                 clicks = tracked
                 saved = None
         # 3. Draw. A lost line stays gray where it was last seen.
-        view, label = render(photo, result, top, clicks if not lost else [], boxes if automatic else [], edges)
-        if lost:
-            projection = top if top is not None else np.linalg.inv(saved[1][0])
-            pts = cv.perspectiveTransform(np.float32([clicks]), projection)[0].astype(int)
-            cv.line(view, pts[0], pts[-1], (170,170,170), 3)
-            label = "Tracking paused - gray shows last position"
-        if top is not None:
-            label = "B: return to click   " + label
-        view = cv.copyMakeBorder(view,0,38,0,0,cv.BORDER_CONSTANT)
-        cv.putText(view,label,(8,len(view)-12),0,min(.55,view.shape[1]/750),(255,255,255),1,cv.LINE_AA)
-        cv.imshow(title, view)
+        good = result if result and result[2] >= .32 else None
+        cv.imshow(title, screen.draw(photo, good, clicks, boxes if automatic else [], edges,
+                                     saved[1][0] if lost else None, "Paused" if frozen else ""))
         # Reload with the new code whenever one of our files is saved.
         if camera and saved_change(started):
             print("Code changed, reloading", flush=True)
@@ -426,8 +371,12 @@ def run(path):
             finder.empty = False
             clicks.clear()
             anchor = memory = saved = lost = None
-        if key == ord("b"):
-            top = overhead(photo, result[0]) if top is None and result and result[2] >= .32 else None
+        if ord("1") <= key <= ord("3"):
+            screen.enlarge(("camera", "overhead", "table")[key - ord("1")])
+        if key == ord("s"):
+            screen.spin = not screen.spin
+        if key == ord("h"):
+            screen.help = not screen.help
         if key == ord("r"):
             clicks.clear()
             anchor = memory = saved = lost = None
@@ -437,10 +386,11 @@ def run(path):
             folder.mkdir(exist_ok=True)
             file = folder / f"{time.strftime('%Y%m%d_%H%M%S')}_{time.time_ns() // 1000000 % 1000:03}.png"
             print("Saved" if cv.imwrite(str(file), raw) else "Could not save", file, flush=True)
-        if key == ord("3"):
-            from compare import show_frame  # loaded on demand, compare.py imports this file
-            if not show_frame(raw):
-                print("No clear bill in this frame", flush=True)
+        if key == ord("m"):
+            # Compare the methods in their own program, so this window keeps running.
+            file = Path(tempfile.gettempdir()) / "billruler.png"
+            cv.imwrite(str(file), raw)
+            subprocess.Popen([sys.executable, str(Path(__file__).with_name("compare.py")), str(file)])
     if camera:
         camera.release()
         finder.wait()

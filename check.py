@@ -31,7 +31,7 @@ for angle in (0, 30, 45):
     print(angle, reading)
     assert np.allclose(reading, (angle,16), atol=.1)
 
-from bill import ref, render, objects, overhead
+from bill import ref, render, objects, framing, overhead
 # A drawn 3.4 x 2.1 inch card is measured correctly at 0, 25 and 45 degrees.
 locked = None
 scene = np.full((600,800), 150, np.uint8)
@@ -47,14 +47,14 @@ for angle in (0, 25, 45):
     print(angle, length, width)
     assert np.allclose([length,width],[3.4,2.1],rtol=.05)
     if locked is None:
-        locked = overhead(photo, result[0])
+        locked = overhead(framing(photo.shape, result), (800, 600))
     assert locked is not None
     view, _ = render(photo,result,locked,[], [])
     rows, cols = np.where((view[:,:,0] < 35) & (view[:,:,1] < 35) & (view[:,:,2] < 35) & (view[:,:,0] > 10) & (np.indices(view.shape[:2])[0] < 255))
     if angle == 0:
         card_center = [cols.mean(), rows.mean()]
     assert np.linalg.norm(np.array([cols.mean(), rows.mean()])-card_center) < 4
-    green = np.where((view[:,:,1] > 200) & (view[:,:,0] < 90))
+    green = np.where((view[:,:,1] > 200) & (view[:,:,0] < 130))
     center = np.array([green[1].mean(), green[0].mean()])
     if angle == 0:
         origin = center
