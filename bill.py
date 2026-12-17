@@ -1,6 +1,7 @@
 """Find a $1 bill with SIFT, then measure anything lying flat beside it."""
 import os
 import sys
+import threading
 import time
 from pathlib import Path
 import cv2 as cv
@@ -22,9 +23,9 @@ def even(gray):
     (pixel - local average) / local spread, so shadow and bright light look alike.
     """
     gray = cv.GaussianBlur(gray, (0, 0), 1).astype("f")
-    average = cv.GaussianBlur(gray, (0, 0), 12)
-    spread = np.sqrt(cv.GaussianBlur((gray - average) ** 2, (0, 0), 12))
-    return np.uint8(np.clip(128 + 48 * (gray - average) / (spread + 4), 0, 255))
+    average = cv.blur(gray, (41, 41))
+    spread = cv.sqrt(cv.blur((gray - average) ** 2, (41, 41)))
+    return cv.convertScaleAbs(np.clip(128 + 48 * (gray - average) / (spread + 4), 0, 255))
 
 
 # A smaller copy of the scan with its lighting evened out, and 500 sharp spots on it.
@@ -102,7 +103,9 @@ def align(photo, corners, passes):
             fit, miss = soft_affine(np.r_[before, flat_frame], np.r_[after, guess], np.r_[near, np.full(4, .3)])
             corners[i] = corner @ fit[:2] + fit[2]
             used |= (offset < .5).all(1) & (miss[:-4] < 3)
-        corners = cv.perspectiveTransform(np.float32(corners)[None], M)[0]
+        last, corners = corners, cv.perspectiveTransform(np.float32(corners)[None], M)[0]
+        if np.abs(corners - last).max() < 1:
+            break  # settled, so another pass would change nothing
     if used.sum() < max(40, .5 * len(used)):
         return  # spots disagree, so this is not a bill
     if not cv.isContourConvex(corners) or cv.contourArea(corners) < 3500:
@@ -125,10 +128,10 @@ def soft_affine(before, after, trust):
     return fit, miss
 
 
-def locate(photo, previous, frame=None):
+def locate(photo, previous):
     """detect() for video: follow the bill from the last frame, search only if lost."""
     found = align(photo, previous[1], 2) if previous else None
-    return found if found and found[2] >= .32 else detect(photo, frame, strict=True)
+    return found if found and found[2] >= .32 else detect(photo, strict=True)
 
 
 def measure(detection, clicks):
@@ -342,6 +345,42 @@ def saved_change(started):
         return False  # half-finished edit, keep the old code running
 
 
+class Camera:
+    """Reads frames in the background so the window always shows the newest one.
+
+    Without this, frames queue up while we compute and the picture falls behind.
+    """
+
+    def __init__(self, *source):
+        self.source, self.frame, self.fresh, self.running = source, None, threading.Event(), True
+        self.video = cv.VideoCapture(*source)  # macOS wants the first open on the main thread
+        self.thread = threading.Thread(target=self.loop, daemon=True)
+        self.thread.start()
+
+    def loop(self):
+        while self.running:
+            ok, frame = self.video.read()
+            if ok:
+                self.frame = frame
+                self.fresh.set()
+            else:
+                # The phone dropped out. Keep trying to open it again.
+                self.video.release()
+                time.sleep(1)
+                self.video = cv.VideoCapture(*self.source)
+        self.video.release()
+
+    def read(self):
+        """Wait up to 20 seconds for a frame we have not used yet."""
+        ok = self.fresh.wait(20)
+        self.fresh.clear()
+        return ok, self.frame
+
+    def release(self):
+        self.running = False
+        self.thread.join(3)
+
+
 def run(path):
     """Main loop: read a frame, find the bill, track the clicks, draw, handle keys."""
     camera = None
@@ -352,9 +391,9 @@ def run(path):
             if phone is None:
                 sys.exit("iPhone unavailable. Check Continuity Camera and reconnect.")
             print("Opening", phone.cam_name, flush=True)
-            camera = cv.VideoCapture(phone.cam_idx, phone.backend)
+            camera = Camera(phone.cam_idx, phone.backend)
         else:
-            camera = cv.VideoCapture(0)
+            camera = Camera(0)
     else:
         raw = cv.imread(path)
         if raw is None:
@@ -374,7 +413,7 @@ def run(path):
                 clicks.clear()
             saved = lost = None
             clicks.append(cv.perspectiveTransform(np.float32([[[x,y]]]), result[0])[0,0])
-            anchor = remember(frame, result[0], clicks, photo.shape)
+            anchor = remember(extract(photo), result[0], clicks, photo.shape)
     cv.namedWindow(title, cv.WINDOW_AUTOSIZE)
     cv.setMouseCallback(title, click)
     photo = result = None
@@ -390,9 +429,8 @@ def run(path):
                     sys.exit("No camera frames received")
             scale = min(1, 800 / max(raw.shape[:2]))
             before, old = photo, result
-            photo = cv.resize(raw, (0,0), fx=scale, fy=scale, interpolation=cv.INTER_AREA if camera else cv.INTER_LINEAR)
-            frame = extract(photo)
-            found = locate(photo, result, frame)
+            photo = cv.resize(raw, (0,0), fx=scale, fy=scale, interpolation=cv.INTER_LINEAR)
+            found = locate(photo, result)
             misses = 0 if found and found[2] >= .32 else misses + 1
             # One bad frame must not move the outline. Wait for 10 before giving up.
             if not misses or misses > 10:
@@ -406,7 +444,7 @@ def run(path):
                 predicted, tracked = follow(source[0], photo, source[1], result, source[2], clicks)
                 boxes = list(smooth_boxes(predicted, objects(photo, result)))
                 if anchor is not None and (not tracked or lost):
-                    tracked = relocate(anchor, frame, result[0]) or tracked
+                    tracked = relocate(anchor, extract(photo), result[0]) or tracked
                 if clicks and not tracked:
                     tracked = reacquire(source[2], boxes, clicks)
                 for prediction in predicted:
