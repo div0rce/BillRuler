@@ -14,6 +14,14 @@ sift = cv.SIFT_create(nfeatures=2000)
 keys, features = sift.detectAndCompute(cv.resize(ref, (800, 340)), None)
 inches = np.float32([k.pt for k in keys]) * size / [800, 340]
 
+# A smaller copy of the scan, with evened-out contrast and 500 sharp spots on it.
+# align() looks for these spots in every frame.
+FLAT = (480, 204)
+flat_frame = np.float32(bill_plane / size * FLAT)
+even = cv.createCLAHE(2, (6, 3))
+flat_ref = even.apply(cv.resize(ref, FLAT, interpolation=cv.INTER_AREA))
+spots = cv.goodFeaturesToTrack(flat_ref, 500, .005, 7)
+
 
 def extract(photo):
     """Photo -> SIFT keypoints and their 128-number descriptors."""
@@ -21,7 +29,11 @@ def extract(photo):
 
 
 def detect(photo, frame=None):
-    """Photo -> (pixel-to-inch homography, bill corners in pixels, support), or None."""
+    """Photo -> (pixel-to-inch homography, bill corners in pixels, support), or None.
+
+    SIFT finds the bill anywhere in the photo but only roughly, then align() makes
+    it precise. Use locate() for video.
+    """
     points, desc = frame or extract(photo)
     if len(points) < 8:
         return
@@ -41,7 +53,54 @@ def detect(photo, frame=None):
     if cv.isContourConvex(corners):
         support = cv.contourArea(cv.convexHull(world[mask.ravel() > 0].astype("f"))) / size.prod()
         if support >= .12 and cv.contourArea(corners) > 3500:
-            return np.linalg.inv(H), corners, support
+            return align(photo, corners, 4) or (np.linalg.inv(H), corners, support)
+
+
+def align(photo, corners, passes):
+    """Lock on to the bill from a nearby guess of its corners. None if it isn't there.
+
+    A bill with a crease is not one flat sheet, so a single homography settles on one
+    half and guesses the other, differently every frame. Here each end gets its own
+    fit. All four corners touch the desk, so together they give the desk plane.
+    """
+    gray = cv.cvtColor(photo, cv.COLOR_BGR2GRAY)
+    for _ in range(passes):
+        # Flatten the bill, then see how far each spot moved from the scan.
+        M = cv.getPerspectiveTransform(flat_frame, np.float32(corners))
+        flat = even.apply(cv.warpPerspective(gray, M, FLAT, flags=cv.INTER_LINEAR | cv.WARP_INVERSE_MAP))
+        moved, ok, _ = cv.calcOpticalFlowPyrLK(flat_ref, flat, spots, None, winSize=(25,25))
+        back, returned, _ = cv.calcOpticalFlowPyrLK(flat, flat_ref, moved, None, winSize=(25,25))
+        # Track there and back. A spot that was really found returns to its start.
+        good = (ok & returned).ravel() > 0
+        good &= np.linalg.norm((back - spots)[:,0], axis=1) < 1
+        if good.sum() < 40:
+            return
+        world = spots[good][:,0] * np.float32(size / FLAT)
+        pixels = cv.perspectiveTransform(moved[good], M)[:,0]
+        H, mask = cv.findHomography(world, pixels, cv.RANSAC, 5)
+        if H is None:
+            return
+        used = mask.ravel() > 0
+        corners = cv.perspectiveTransform(bill_plane[None], H)[0]
+        for ids, end in (([0,3], world[:,0] < size[0]/2), ([1,2], world[:,0] >= size[0]/2)):
+            if end.sum() < 25:
+                continue  # this end is covered, so keep the whole-bill guess
+            H, mask = cv.findHomography(world[end], pixels[end], cv.RANSAC, 3)
+            if H is not None and mask.sum() >= max(20, .5 * end.sum()):
+                corners[ids] = cv.perspectiveTransform(bill_plane[None], H)[0][ids]
+                used[np.flatnonzero(end)[mask.ravel() > 0]] = True
+    if used.sum() < max(40, .6 * len(used)):
+        return  # spots disagree, so this is not a bill
+    if not cv.isContourConvex(corners) or cv.contourArea(corners) < 3500:
+        return
+    support = cv.contourArea(cv.convexHull(world[used])) / size.prod()
+    return cv.getPerspectiveTransform(corners, bill_plane), corners, support
+
+
+def locate(photo, previous):
+    """detect() for video: follow the bill from the last frame, search only if lost."""
+    found = align(photo, previous[1], 2) if previous else None
+    return found if found and found[2] >= .32 else detect(photo)
 
 
 def measure(detection, clicks):
