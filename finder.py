@@ -10,7 +10,7 @@ from pathlib import Path
 import cv2 as cv
 import numpy as np
 import onnxruntime as ort
-from tracker import align, carry, detect_sift, flat_frame, ref, soft_affine
+from tracker import align, carry, detect_sift, flat_frame, scans, soft_affine
 
 options = ort.SessionOptions()
 options.intra_op_num_threads = 2
@@ -48,15 +48,16 @@ def match(a, c, reach=None):
     return a[0][i], c[0][to[i]]
 
 
-scan = cv.resize(ref, BILL, interpolation=cv.INTER_AREA)
-# The network does not understand rotation, so describe the scan at 8 angles, once.
-turns = []
-for angle in range(0, 360, 45):
-    M = cv.getRotationMatrix2D((240, 102), angle, .85)
-    M[:, 2] += [W/2 - 240, H/2 - 102]
-    points, d = describe(cv.warpAffine(scan, M, (W, H), borderValue=128))
-    turns.append((cv.transform(points[None], cv.invertAffineTransform(M))[0], d))
-upright = describe(scan)
+# The network does not understand rotation, so describe every scan at 8 angles, once.
+turns, upright = {}, {}
+for side, scan in scans.items():
+    turns[side] = []
+    for angle in range(0, 360, 45):
+        M = cv.getRotationMatrix2D((240, 102), angle, .85)
+        M[:, 2] += [W/2 - 240, H/2 - 102]
+        points, d = describe(cv.warpAffine(scan, M, (W, H), borderValue=128))
+        turns[side].append((cv.transform(points[None], cv.invertAffineTransform(M))[0], d))
+    upright[side] = describe(scan)
 
 
 def flatten(gray, corners):
@@ -74,19 +75,19 @@ def corner_shift(before, after):
     return np.float32(out)
 
 
-def find(photo):
-    """Photo -> (pixel-to-inch homography, corners, support), or None if not sure."""
+def find(photo, sides=tuple(scans)):
+    """Photo -> (pixel-to-inch homography, corners, support, side), or None if not sure."""
     gray = cv.cvtColor(photo, cv.COLOR_BGR2GRAY)
     seen = describe(gray)
-    # 1. Rough outline. Try the two turns of the scan with the most matches.
+    # 1. Rough outline. Try the three sides and turns with the most matches.
     rough, most = None, 11
-    pairs = sorted((match(turn, seen) for turn in turns), key=lambda p: -len(p[0]))
-    for a, c in pairs[:2]:
+    pairs = sorted(((*match(turn, seen), name) for name in sides for turn in turns[name]), key=lambda p: -len(p[0]))
+    for a, c, name in pairs[:3]:
         if len(a) < 12:
             continue
         M, mask = cv.findHomography(a, c, cv.RANSAC, 8, maxIters=500)
         if M is not None and mask.sum() > most:
-            rough, most = M, mask.sum()
+            rough, most, side = M, mask.sum(), name
     if rough is None:
         return
     corners = cv.perspectiveTransform(flat_frame[None], rough)[0]
@@ -95,19 +96,19 @@ def find(photo):
         if not cv.isContourConvex(corners) or cv.contourArea(corners) < 3500:
             return
         M, flat = flatten(gray, corners)
-        a, c = match(upright, describe(flat), reach)
+        a, c = match(upright[side], describe(flat), reach)
         if len(a) < 40:
             return
         corners = cv.perspectiveTransform(corner_shift(a, c)[None], M)[0]
-    found = align(photo, corners, 4)
+    found = align(photo, corners, 4, side)
     # 3. Still shifted after align()? Then it locked on to the wrong print.
-    if found and leftover(gray, found[1]) < 12:
+    if found and leftover(gray, found[1], side) < 12:
         return found
 
 
-def leftover(gray, corners):
+def leftover(gray, corners, side):
     """Biggest shift still left at a corner, out of 480 pixels of bill length."""
-    a, c = match(upright, describe(flatten(gray, corners)[1]), 40)
+    a, c = match(upright[side], describe(flatten(gray, corners)[1]), 40)
     return np.linalg.norm(corner_shift(a, c) - flat_frame, axis=1).max() if len(a) >= 40 else np.inf
 
 
@@ -122,15 +123,15 @@ class Search:
     def __init__(self):
         self.thread = self.photo = self.found = None
 
-    def start(self, photo):
+    def start(self, photo, sides=tuple(scans)):
         """Begin a search, unless one is still running."""
         if self.thread is None:
             self.photo = photo
-            self.thread = threading.Thread(target=self.work, daemon=True)
+            self.thread = threading.Thread(target=self.work, args=[sides], daemon=True)
             self.thread.start()
 
-    def work(self):
-        self.found = find(self.photo)
+    def work(self, sides):
+        self.found = find(self.photo, sides)
 
     def result(self, photo):
         """The finished search moved onto the newest frame, or None."""
@@ -138,7 +139,8 @@ class Search:
             return
         self.thread = None
         if self.found:
-            return align(photo, carry(self.photo, photo, self.found[1]), 2)
+            _, corners, _, side = self.found
+            return align(photo, carry(self.photo, photo, corners, side), 2, side)
 
     def wait(self):
         """Let a running search end. Quitting in the middle of one prints errors."""

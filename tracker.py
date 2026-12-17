@@ -1,4 +1,4 @@
-"""Follow a $1 bill from frame to frame with optical flow."""
+"""Follow a bill from frame to frame with optical flow."""
 from pathlib import Path
 import cv2 as cv
 import numpy as np
@@ -28,8 +28,11 @@ def even(gray):
 # align() looks for these spots in every frame.
 FLAT = (480, 204)
 flat_frame = np.float32(bill_plane / size * FLAT)
-flat_ref = even(cv.resize(ref, FLAT, interpolation=cv.INTER_AREA))
-spots = cv.goodFeaturesToTrack(flat_ref, 500, .005, 7)
+# Every side we know. All US bills are the same size, so only the print differs.
+scans = {name: cv.resize(cv.imread(str(Path(__file__).with_name(name + ".jpg")), 0), FLAT, interpolation=cv.INTER_AREA)
+         for name in ("dollar", "dollar_back", "hundred", "hundred_back")}
+flats = {name: even(scan) for name, scan in scans.items()}
+all_spots = {name: cv.goodFeaturesToTrack(flat, 500, .005, 7) for name, flat in flats.items()}
 
 
 def extract(photo):
@@ -62,10 +65,10 @@ def detect_sift(photo):
     if cv.isContourConvex(corners):
         support = cv.contourArea(cv.convexHull(world[mask.ravel() > 0].astype("f"))) / size.prod()
         if support >= .12 and cv.contourArea(corners) > 3500:
-            return align(photo, corners, 4) or (np.linalg.inv(H), corners, support)
+            return align(photo, corners, 4, "dollar") or (np.linalg.inv(H), corners, support, "dollar")
 
 
-def align(photo, corners, passes):
+def align(photo, corners, passes, side):
     """Lock on to the bill from a nearby guess of its corners. None if it isn't there.
 
     A bill with a crease is not one flat sheet, so a single homography settles on one
@@ -74,6 +77,7 @@ def align(photo, corners, passes):
     give the desk plane.
     """
     gray = cv.cvtColor(photo, cv.COLOR_BGR2GRAY)
+    flat_ref, spots = flats[side], all_spots[side]
     for _ in range(passes):
         # Flatten the bill, then see how far each spot moved from the scan.
         M = cv.getPerspectiveTransform(flat_frame, np.float32(corners))
@@ -111,7 +115,7 @@ def align(photo, corners, passes):
     if not cv.isContourConvex(corners) or cv.contourArea(corners) < 3500:
         return
     support = cv.contourArea(cv.convexHull(before[used])) / np.prod(FLAT)
-    return cv.getPerspectiveTransform(corners, bill_plane), corners, support
+    return cv.getPerspectiveTransform(corners, bill_plane), corners, support, side
 
 
 def soft_affine(before, after, trust):
@@ -128,10 +132,10 @@ def soft_affine(before, after, trust):
     return fit, miss
 
 
-def carry(before, photo, corners):
+def carry(before, photo, corners, side):
     """Move the corners along with the bill's motion since the last frame."""
     M = cv.getPerspectiveTransform(flat_frame, np.float32(corners))
-    start = cv.perspectiveTransform(spots[::3], M)
+    start = cv.perspectiveTransform(all_spots[side][::3], M)
     start = start[((start > 4) & (start < np.float32(photo.shape[1::-1]) - 4)).all((1, 2))]
     if len(start) < 12:
         return corners
@@ -148,11 +152,11 @@ def carry(before, photo, corners):
 
 def stabilize(previous, current):
     """Smooth small jitter in the bill corners, but follow big moves at once."""
-    if not previous or not current or min(previous[2], current[2]) < .32:
+    if not previous or not current or min(previous[2], current[2]) < .32 or previous[3:] != current[3:]:
         return current
     corners = current[1]
     shift = np.linalg.norm(corners - previous[1], axis=1).max()
     if shift >= 8:
         return current
     corners = previous[1] + max(.2, shift / 12) * (corners - previous[1])
-    return cv.getPerspectiveTransform(corners, bill_plane), corners, current[2]
+    return cv.getPerspectiveTransform(corners, bill_plane), corners, *current[2:]
