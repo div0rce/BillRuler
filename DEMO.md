@@ -49,7 +49,7 @@ COLMAP needs a minute or two. Start talking while it works.
    is flat. The app notices that and switches to a 3D method.
 3. Click the name of a method to see its 3D result. The homography looks smeared: that is its assumption.
 4. Click **VGGT**. Colab and the photo folder open. In Colab choose Runtime > Run all, then pick the photos.
-   The result shows up by itself after a few minutes. Do this once before the demo: it is saved, so
-   reopening that folder shows VGGT at once.
+   The app finds vggt.npz in Downloads and shows it by itself. Do this once before the demo: it is
+   saved with the photos, so `python compare.py captures/<folder>` shows VGGT at once.
 
 If something goes wrong: **R** starts over, **H** shows all keys.

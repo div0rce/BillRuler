@@ -103,7 +103,7 @@ class Capture:
         self.sharpest = max(sharp, self.sharpest * .98)  # compare with the last second or so
         far = min((np.linalg.norm(eye - place) for place in self.places), default=np.inf)
         if far > .13 * np.linalg.norm(t) and sharp > .8 * self.sharpest:
-            cv.imwrite(str(self.folder / f"{len(self.places):02}.jpg"), raw)
+            cv.imwrite(str(self.folder / f"{self.folder.name}_{len(self.places):02}.jpg"), raw)
             self.places.append(eye)
         return len(self.places) >= self.COUNT
 

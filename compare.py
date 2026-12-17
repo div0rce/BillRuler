@@ -426,25 +426,24 @@ class View:
         webbrowser.open(COLAB)
         if sys.platform == "darwin":
             subprocess.run(["open", str(self.path.parent)])
-        self.found["VGGT"] = "Run all in Colab, pick the photos. Waiting..."
+        self.found["VGGT"] = "Run all in Colab, pick the photos. It loads by itself"
         self.refresh()
 
     def fetch(self):
-        """Take vggt.npz from Downloads as soon as Colab has made it."""
-        ready = [f for f in DOWNLOADS.glob("vggt*.npz") if f.stat().st_mtime > self.asked]
-        if not ready:
+        """Import VGGT's result from Downloads: the newest one made from these photos."""
+        if not self.path or "VGGT" in self.clouds:
             return
-        newest = max(ready, key=lambda f: f.stat().st_mtime)
-        try:
-            scene = vggt(newest, self.photo, self.name).align(self.bill[0], CARD if self.bill[3:4] == ("card",) else size)
-        except Exception as problem:  # still downloading, or made from other photos
-            self.found["VGGT"] = str(problem)[:62]
-            self.refresh()
+        taken = (self.path.parent / self.name).stat().st_mtime
+        ready = [f for f in DOWNLOADS.glob("vggt*.npz") if f.stat().st_mtime > taken]
+        for file in sorted(ready, key=lambda f: -f.stat().st_mtime):
+            try:
+                scene = vggt(file, self.photo, self.name).align(self.bill[0], CARD if self.bill[3:4] == ("card",) else size)
+            except Exception:  # still downloading, or made from other photos
+                continue
+            shutil.copyfile(file, self.path)  # next time it opens at once
+            self.asked = None
+            self.add("VGGT", scene)
             return
-        shutil.copyfile(newest, self.path)  # next time it opens at once
-        self.asked = None
-        self.add("VGGT", scene)
-        self.shown = "VGGT"
 
     def click(self, pixel):
         if self.bill:
@@ -516,6 +515,7 @@ def solve(view, names, path):
         view.path, view.name = vggt_path, names[i]
         if not vggt_path.exists():
             view.found["VGGT"] = "Too big for this Mac. Click to run it on Colab"
+            view.fetch()
         wait([network])
         for method, found in reconstruct(view.photos, bill, vggt_path, names[i]):
             view.add(method, found)
@@ -535,7 +535,7 @@ def show(view, names, path):
         if view.busy and now - second > 1:  # count the seconds while a method runs
             second = now
             view.refresh()
-        if view.asked and now - looked > 1:
+        if now - looked > 1:
             looked = now
             view.fetch()
         moving = view.tick(min(now - before, .05))

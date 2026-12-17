@@ -3,6 +3,7 @@
     python check_live.py            all tests
     python check_live.py lift       only the tests with "lift" in their name
 """
+import os
 import re
 import random
 import sys
@@ -525,9 +526,11 @@ def test_vggt_from_colab():
         row = list(compare.METHODS).index("VGGT")
         view.mouse(cv.EVENT_LBUTTONDOWN, compare.PANEL[0] + 60, view.top + compare.ROW * row + 5, 0)
         assert opened[0] == compare.COLAB
-        view.asked -= 5
+        (Path(folder) / "00.jpg").touch()
+        os.utime(Path(folder) / "00.jpg", (1e9, 1e9))
+        np.savez(Path(folder) / "vggt.npz", names=["other.jpg"], depth=np.ones((1, 392, 518)), K=np.eye(3)[None])
         view.fetch()
-        assert "VGGT" not in view.clouds
+        assert "VGGT" not in view.clouds, "loaded a result made from other photos"
         np.savez(Path(folder) / "vggt (1).npz", names=["00.jpg"], depth=np.full((1, 392, 518), 2.), K=np.float32([[[620, 0, 259], [0, 620, 196], [0, 0, 1]]]))
         view.fetch()
         assert "VGGT" in view.clouds and view.path.exists(), view.found["VGGT"]
