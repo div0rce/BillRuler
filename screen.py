@@ -21,10 +21,11 @@ REACH = 330  # show the table this many mm around the ruler
 NAMES = {"dollar": "$1 bill", "dollar_back": "$1 bill (back)", "hundred": "$100 bill",
          "hundred_back": "$100 bill (back)", "card": "Card"}
 VIEWS = {"camera": "Camera", "overhead": "Overhead", "table": "3D"}
-HELP = [("Click", "measure between two points"), ("Click a small view", "make it the big one"),
-        ("Drag / scroll in 3D", "turn / zoom"), ("1  2  3", "camera, overhead, 3D"), ("G", "guided demo. Left and right arrow: back and skip"), ("S", "spin the 3D view"),
-        ("C", "use the bill or the card"), ("R", "start over: clear the line, find the table again"), ("Space", "pause"),
-        ("V", "save a photo"), ("M", "take photos and compare COLMAP, DA3 and VGGT"), ("Q", "quit")]
+HELP = [("Click", "measure between two points"), ("O, then click", "measure a whole object"),
+        ("Click a small view", "make it the big one"), ("1  2  3", "camera, overhead, 3D"),
+        ("Drag / scroll in 3D", "turn / zoom"), ("S", "spin the 3D view"),
+        ("C", "use the bill or the card"), ("R", "start over"), ("Space", "pause"), ("V", "save a photo"),
+        ("G", "guided demo (arrows: back, skip)"), ("M", "compare COLMAP, DA3, VGGT"), ("Q", "quit")]
 
 
 def write(image, text, at, color=WHITE, size=16, weight=400):
@@ -244,6 +245,7 @@ class Screen:
             if self.opened is None and (self.relief.shape or not self.relief.working or time.time() - self.waiting > 5):
                 self.opened = time.time()
         clicks = now.clicks if now.lost is None else []
+        things = [now.thing] if now.thing else []
         self.matrices = {name: self.matrices[name] for name in self.matrices if result}
         for name, (x, y, w, h) in self.places.items():
             if not fresh and name != "table":
@@ -255,7 +257,7 @@ class Screen:
                 write(view, "Waiting for a ruler", (w / 2 - 62, h / 2), GRAY, 15)
             elif name == "overhead":
                 matrix = self.matrices[name] = overhead(self.frame, (w, h))
-                view, _ = render(photo, result, matrix, clicks, [], now.outline, flat_view(photo, result, matrix, (w, h)))
+                view, _ = render(photo, result, matrix, clicks, things, now.outline, flat_view(photo, result, matrix, (w, h)))
             else:
                 view = self.table(now, clicks, (w, h), seconds)
             write(view, VIEWS[name], (12, 24), (0, 0, 0), 15, 700)
@@ -287,7 +289,7 @@ class Screen:
         write(area, more, (x, 58), (200, 200, 200), 16)
 
     def camera(self, now, clicks, size):
-        view, _ = render(now.photo, now.result, None, clicks, [], now.outline)
+        view, _ = render(now.photo, now.result, None, clicks, [now.thing] if now.thing else [], now.outline)
         if now.lost is not None:
             # A lost line stays gray where it was last seen.
             line(view, cv.perspectiveTransform(np.float32([now.clicks]), np.linalg.inv(now.lost))[0], (170, 170, 170), 3)
@@ -323,7 +325,7 @@ class Screen:
             view = paint(cv.addWeighted(floor, .4, view, .6, 0), shape, photo, result, K, R, t)
         else:
             view = flat_view(photo, result, matrix, size, seconds >= FLY, view)
-        view, _ = render(photo, result, matrix, clicks, [], None if now.quad else now.outline, view)
+        view, _ = render(photo, result, matrix, clicks, [now.thing] if now.thing else [], None if now.quad else now.outline, view)
         if now.quad:
             self.lifted(view, now, P)
         if seconds < FLY:
@@ -362,7 +364,12 @@ class Screen:
     def bar(self, bar, now):
         bar[:] = BACK
         length = cv.norm(now.clicks[1] - now.clicks[0]) if len(now.clicks) == 2 and now.lost is None else None
-        if length:
+        if now.picking:
+            write(bar, now.picking, (14, 46), WHITE, 22)
+        elif now.thing:
+            end = write(bar, f"{now.thing[1]:.0f} x {now.thing[2]:.0f} mm", (14, 50), WHITE, 40, 700)[0]
+            write(bar, "whole object", (end + 16, 49), GRAY, 22)
+        elif length:
             end = write(bar, f"{length:.1f} mm", (14, 50), WHITE, 40, 700)[0]
             write(bar, f"{length / 1000:.4f} m", (end + 16, 49), GRAY, 22)
         elif now.lost is not None:

@@ -275,6 +275,18 @@ def test_3d_view_is_3d():
     assert screen.relief.shape, "the window shows a flat 3D view"
 
 
+def test_click_an_object():
+    """One click must give the size of a whole object, and nothing on the bare table."""
+    live = start()
+    live.pick()
+    live.click(cv.perspectiveTransform(see(phone(), [[0, 75, 0]])[None], live.now.result[0])[0, 0])
+    live.sizer.join()
+    live.obey()
+    box, length, width = feed(live, scene(phone())).thing
+    print(f"  the 80 x 20 mm bar reads {length:.1f} x {width:.1f} mm")
+    assert abs(length - 80) < 2 and abs(width - 20) < 2
+
+
 def test_object_taken_and_put_back():
     """The line must wait while its object is gone, and return within a second."""
     live = start()
@@ -343,6 +355,8 @@ def play(live, screen, key):
     """What run() does with a key."""
     if key == "c":
         live.switch()
+    if key == "o":
+        live.pick()
     if key == "r":
         live.reset()
     if key == "m":
@@ -372,7 +386,7 @@ def test_random_keys_and_mouse():
         if live.capture and live.capture.folder not in captures:
             captures.append(live.capture.folder)
         if random.random() < .2:
-            play(live, screen, random.choice("c r m 1 2 3 s h".split() + [" "]))
+            play(live, screen, random.choice("c o r m 1 2 3 s h".split() + [" "]))
         if random.random() < .1:
             show.move(random.choice((-1, 1)))
         if random.random() < .4:
@@ -417,6 +431,10 @@ def test_guided_demo():
                 click_bar(live, eye)
             if key and frame == 5:
                 play(live, screen, key)
+            if key == "o" and frame == 10:
+                live.click(cv.perspectiveTransform(see(eye, [[0, 75, 0]])[None], live.now.result[0])[0, 0])
+                live.sizer.join()
+                live.obey()
             if key == "3" and frame == 20:
                 for event, x in ((cv.EVENT_LBUTTONDOWN, 300), (cv.EVENT_MOUSEMOVE, 340), (cv.EVENT_LBUTTONUP, 340)):
                     screen.mouse(event, x, 300, 0)

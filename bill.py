@@ -145,6 +145,8 @@ def run(path):
             live.ask(live.pause)
         if key == ord("c"):
             live.ask(live.switch)
+        if key == ord("o"):
+            live.ask(live.pick)
         if key == ord("r"):
             live.ask(live.reset)
         if ord("1") <= key <= ord("3"):

@@ -17,6 +17,8 @@ STEPS = [
      lambda g: g.now.side and g.now.side != "card" and g.now.flat),
     (None, "Click both ends of an object", "Choose something flat, next to the bill",
      lambda g: len(g.now.clicks) == 2 and g.now.lost is None),
+    ("o", "Press O, then click a flat object", "MobileSAM finds its outline, the bill gives its size",
+     lambda g: g.now.thing is not None),
     (None, "Move the phone around slowly", "The line stays on the object from every angle",
      lambda g: g.travel > 150 and len(g.now.clicks) == 2 and g.now.lost is None),
     ("2", "Press 2 for the view from above", "The same photo, seen through another matrix",

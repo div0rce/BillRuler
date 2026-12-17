@@ -28,6 +28,7 @@ class Live:
         self.want = "any"  # which ruler to look for: any, bill or card
         self.photo = None
         self.paused, self.running = False, True
+        self.sizer = None
         self.capture = self.album = None  # photos being taken for COLMAP, and the finished folder
         self.todo = queue.Queue()  # clicks and keys, handled between two frames
         self.forget()
@@ -42,6 +43,7 @@ class Live:
         self.where = self.side = None  # unsmoothed corners, carried along even if one frame is bad
         self.edges = bill_plane
         self.misses, self.checked = 10, 0
+        self.version = 0
         self.desk, self.next_desk, self.desk_time = None, None, 0
         self.clear()
 
@@ -50,6 +52,7 @@ class Live:
         self.clicks, self.boxes, self.count = [], [], 0
         self.anchor = self.memory = self.saved = None
         self.lost = False
+        self.picking = self.thing = None  # an object being sized, and (box, length, width) of it
 
     def switch(self):
         """Measure with the card instead of the bill, or the other way around."""
@@ -72,11 +75,37 @@ class Live:
         """Add one end of the line. spot is in mm on the table."""
         if not self.result:
             return
+        if self.picking and self.sizer and self.sizer.is_alive():
+            return  # still busy with the last click
+        if self.picking:
+            self.picking = "Measuring the object..."
+            pixel = cv.perspectiveTransform(np.float32([[spot]]), np.linalg.inv(self.result[0]))[0, 0]
+            self.sizer = threading.Thread(target=self.size, args=(self.photo, pixel, self.result[0], self.table.version), daemon=True)
+            self.sizer.start()
+            return
+        self.thing = None
         if self.lost or len(self.clicks) == 2:
             self.clear()
         self.clicks = [*self.clicks, spot]
         self.anchor = remember(extract(self.photo), self.result[0], self.clicks, self.photo.shape)
         self.memory = learn(self.photo, self.result[0], self.clicks)
+
+    def pick(self):
+        """The next click measures a whole object, or goes back to normal clicks."""
+        self.picking = None if self.picking else "Click a flat object"
+
+    def size(self, photo, pixel, H, version):
+        """Find the outline of the clicked object. Takes a second, so it runs beside the video."""
+        from segment import measure_object  # loaded late, because the network takes a moment to open
+        self.ask(self.sized, measure_object(photo, pixel, H), version)
+
+    def sized(self, found, version):
+        if not self.picking:
+            return  # cancelled while it was busy
+        if found and version == self.table.version:
+            self.thing, self.picking = found[:3], None
+        else:
+            self.picking = "No clear object there. Click another"
 
     def ask(self, action, *details):
         self.todo.put((action, details))
@@ -217,6 +246,8 @@ class Live:
         """Hand a finished result to the window in one go."""
         photo, result, bill = self.photo, self.result, self.bill
         lifted = bool(result and bill and self.table.lifted)
+        if self.table.version != self.version:
+            self.thing, self.version = None, self.table.version  # its place in mm is no longer right
         outline = quad = None
         if result and bill:
             # The outline belongs to the bill's own surface. Draw it through the picture.
@@ -238,4 +269,4 @@ class Live:
             side=self.side if bill else None, eye=eye,
             flat=bool(result and bill and self.table.proven and not lifted), resting=self.table.resting,
             height=float(-quad[0][:, 2].mean()) if quad else 0,
-            version=self.table.version, note=self.capture.note() if self.capture else None)
+            version=self.table.version, thing=self.thing, picking=self.picking, note=self.capture.note() if self.capture else None)
