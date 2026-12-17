@@ -17,12 +17,13 @@ import cv2 as cv
 import numpy as np
 
 from card import CARD
+from charts import HIGH, compare_row
 from recon import Scene, choose, da3_session, reconstruct, vggt
 from tracker import size
 from screen import BACK, FONT, GAP, GRAY, GREEN, ORANGE, WHITE, line, write
 
 TITLE = "BillRuler: compare methods"
-PANEL = (800, 640)  # width and height of the 3D picture
+PANEL = (800, 600)  # width and height of the 3D picture
 SIDE, BAR = 470, 76  # width of the right column, height of the bottom bar
 ROW = 43  # height of one method in the list
 AMBER, DIM = (0, 190, 255), (120, 120, 120)
@@ -310,7 +311,7 @@ class View:
         return canvas
 
     def draw_rest(self):
-        canvas = np.full((PANEL[1] + BAR, PANEL[0] + GAP + SIDE, 3), BACK, np.uint8)
+        canvas = np.full((PANEL[1] + BAR + HIGH, PANEL[0] + GAP + SIDE, 3), BACK, np.uint8)
         side = canvas[:PANEL[1], PANEL[0] + GAP:]
         photo = cv.resize(self.photo, self.tile, interpolation=cv.INTER_AREA)
         if self.bill:
@@ -329,7 +330,10 @@ class View:
             scenes = [s for s in list(self.found.values()) if isinstance(s, Scene)]
             length, source, miss = choose(rows["Homography"][0], scenes, self.clicks)
         self.draw_list(side, rows, source)
-        self.draw_bar(canvas[PANEL[1]:], length, source, miss)
+        self.draw_bar(canvas[PANEL[1]:PANEL[1]+BAR], length, source, miss)
+        ready = {m: s for m, s in list(self.found.items()) if isinstance(s, Scene)}
+        ruler = CARD if self.bill and self.bill[3:4] == ("card",) else size
+        canvas[PANEL[1]+BAR:] = compare_row(canvas.shape[1], self.photo, self.bill, ready, self.showing(), self.clicks, ruler)
         return canvas
 
     def draw_list(self, side, rows, source):

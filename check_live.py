@@ -384,6 +384,9 @@ def play(live, screen, key):
         screen.enlarge(("camera", "overhead", "table")[int(key) - 1])
     if key == "s":
         screen.spin = not screen.spin
+    if key == "d":
+        screen.data = not screen.data
+        screen.stale = True
     if key == "h":
         screen.help = not screen.help
 
@@ -403,7 +406,7 @@ def test_random_keys_and_mouse():
         if live.capture and live.capture.folder not in captures:
             captures.append(live.capture.folder)
         if random.random() < .2:
-            play(live, screen, random.choice("c o r m 1 2 3 s h".split() + [" "]))
+            play(live, screen, random.choice("c o r m 1 2 3 s h d".split() + [" "]))
         if random.random() < .1:
             show.move(random.choice((-1, 1)))
         if random.random() < .4:

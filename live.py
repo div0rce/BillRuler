@@ -258,7 +258,7 @@ class Live:
             R, t, _ = pose(photo.shape, result[0])
             eye = -R.T @ t  # where the phone is, in mm on the table
         self.now = SimpleNamespace(
-            photo=photo, result=result, clicks=self.clicks, outline=outline,
+            photo=photo, result=result, clicks=self.clicks, outline=outline, bill=bill,
             lost=self.saved[1][0] if self.lost and self.saved else None, paused=self.paused,
             side=self.side if bill else None, eye=eye,
             moving=self.table.moving, flat=bool(result and bill and self.table.still() > 1),

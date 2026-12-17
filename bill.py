@@ -164,6 +164,9 @@ def run(path):
             screen.enlarge(("camera", "overhead", "table")[key - ord("1")])
         if key == ord("s"):
             screen.spin = not screen.spin
+        if key == ord("d"):
+            screen.data = not screen.data
+            screen.stale = True
         if key == ord("h"):
             screen.help = not screen.help
         if key == ord("v") and live.raw is not None:

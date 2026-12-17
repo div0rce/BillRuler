@@ -8,6 +8,7 @@ import time
 import cv2 as cv
 import numpy as np
 
+from charts import HIGH, Charts
 from relief import Relief, paint
 from table import FOCAL, pose
 from tracker import bill_plane
@@ -24,7 +25,7 @@ VIEWS = {"camera": "Camera", "overhead": "Overhead", "table": "3D"}
 HELP = [("Click", "measure between two points"), ("O, then click", "measure a whole object"),
         ("Click a small view", "make it the big one"), ("1  2  3", "camera, overhead, 3D"),
         ("Drag / scroll in 3D", "turn / zoom"), ("S", "spin the 3D view"),
-        ("C", "use the bill or the card"), ("R", "start over"), ("Space", "pause"), ("V", "save a photo"),
+        ("D", "show or hide the charts"), ("C", "use the bill or the card"), ("R", "start over"), ("Space", "pause"), ("V", "save a photo"),
         ("G", "guided demo (arrows: back, skip)"), ("M", "compare COLMAP, DA3, VGGT"), ("Q", "quit")]
 
 
@@ -206,6 +207,7 @@ class Screen:
         self.turned = False  # has the 3D view been dragged yet?
         self.places, self.matrices = {}, {}
         self.relief, self.waiting = Relief(), None
+        self.charts, self.data = Charts(), True  # data: is the row of charts shown?
 
     def enlarge(self, name):
         i = self.order.index(name)
@@ -220,7 +222,7 @@ class Screen:
         wide = round(small * w / h)
         self.places = {self.order[0]: (0, 0, w, h), self.order[1]: (w + GAP, 0, wide, small),
                        self.order[2]: (w + GAP, h - small, wide, small)}
-        size = (h + BAR, w + GAP + wide, 3)
+        size = (h + BAR + HIGH * self.data, w + GAP + wide, 3)
         if self.canvas is None or self.canvas.shape != size:
             self.canvas = np.full(size, BACK, np.uint8)
 
@@ -268,7 +270,9 @@ class Screen:
                 self.strip(view, note)
             self.canvas[y:y+h, x:x+w] = view
         if fresh:
-            self.bar(self.canvas[photo.shape[0]:], now)
+            self.bar(self.canvas[photo.shape[0]:photo.shape[0]+BAR], now)
+            if self.data:
+                self.canvas[photo.shape[0]+BAR:] = self.charts.draw(self.canvas.shape[1], now)
         if self.help:
             self.keys()
             self.stale = True

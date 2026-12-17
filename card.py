@@ -97,6 +97,16 @@ def sharpen(gray, rough, near=7):
     return np.float32(corners[:,:2] / corners[:,2:]), seen
 
 
+def misfit(corners, focal, w, h):
+    """How far four corners are from a real card, seen by a camera with this focal length."""
+    H = cv.getPerspectiveTransform(card_plane, np.float32(corners))
+    # With the camera removed, the first two columns are the card's two directions in space.
+    # For a real card they have the same length and meet at 90 degrees.
+    x, y = (np.linalg.inv([[focal, 0, w/2], [0, focal, h/2], [0, 0, 1]]) @ H)[:,:2].T
+    a, b = np.linalg.norm(x), np.linalg.norm(y)
+    return abs(np.log(a / b)) + abs(x @ y) / a / b
+
+
 def check_shape(corners, w, h):
     """Could these four corners be a real card seen by a phone camera? Returns (result, how far off)."""
     if cv.contourArea(corners, True) < 0:
@@ -106,11 +116,7 @@ def check_shape(corners, w, h):
         turned = np.roll(corners, turn, axis=0)
         H = cv.getPerspectiveTransform(card_plane, turned)
         for focal in FOCALS * w:
-            # With the camera removed, the first two columns are the card's two directions in space.
-            # For a real card they have the same length and meet at 90 degrees.
-            x, y = (np.linalg.inv([[focal, 0, w/2], [0, focal, h/2], [0, 0, 1]]) @ H)[:,:2].T
-            a, b = np.linalg.norm(x), np.linalg.norm(y)
-            miss = abs(np.log(a / b)) + abs(x @ y) / a / b
+            miss = misfit(turned, focal, w, h)
             if miss < least:
                 found, least = (np.linalg.inv(H), turned), miss
     return found, least
