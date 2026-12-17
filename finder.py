@@ -125,6 +125,7 @@ class Search:
 
     def __init__(self):
         self.thread = self.found = None
+        self.empty = False  # did the last search find nothing?
         self.photos = []  # every frame since the search began
 
     def start(self, photo, known=None):
@@ -150,6 +151,7 @@ class Search:
         if self.thread.is_alive():
             return
         self.thread = None
+        self.empty = not self.found
         if self.found:
             corners, side = self.found[1], self.found[3]
             for before, after in zip(self.photos, self.photos[1:]):

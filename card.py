@@ -11,14 +11,14 @@ FOCALS = np.arange(.5, 1.5, .05)
 def find_card(photo):
     """Photo -> (pixel-to-inch homography, four sharp corners in pixels), or None."""
     h, w = photo.shape[:2]
-    best, biggest = None, 3500
+    best, least = None, .07
     gray = cv.GaussianBlur(cv.cvtColor(photo, cv.COLOR_BGR2GRAY), (5, 5), 0)
     for low in (20, 50):  # faint edges need a low threshold, busy desks a high one
         edges = cv.dilate(cv.Canny(gray, low, 3 * low), None)
         for outline in cv.findContours(edges, cv.RETR_LIST, cv.CHAIN_APPROX_NONE)[0]:
             hull = cv.convexHull(outline)
             area = cv.contourArea(hull)
-            if not biggest < area < .6 * h * w:
+            if not 3500 < area < .6 * h * w:
                 continue
             rough = cv.approxPolyDP(hull, .04 * cv.arcLength(hull, True), True)[:,0].astype("f")
             if len(rough) != 4 or cv.contourArea(rough) < .88 * area:
@@ -26,9 +26,9 @@ def find_card(photo):
             corners = sharpen(gray, rough)
             if corners is None or (corners < 2).any() or (corners > (w-3, h-3)).any():
                 continue
-            result = check_shape(corners, w, h)
-            if result is not None:
-                best, biggest = result, area
+            result, miss = check_shape(corners, w, h)
+            if miss < least:
+                best, least = result, miss
     return best
 
 
@@ -36,10 +36,11 @@ def follow_card(photo, last):
     """The card in the next frame, given its corners in the last one. Same result as find_card()."""
     h, w = photo.shape[:2]
     corners = sharpen(cv.GaussianBlur(cv.cvtColor(photo, cv.COLOR_BGR2GRAY), (5, 5), 0), last)
-    if corners is not None and cv.isContourConvex(corners) and check_shape(corners, w, h):
+    if corners is not None and cv.isContourConvex(corners) and check_shape(corners, w, h)[1] < .1:
         return cv.getPerspectiveTransform(corners, card_plane), corners
     found = find_card(photo)
-    if found:
+    # A card cannot jump across the desk in one frame. Something else there only looks like one.
+    if found and np.linalg.norm(found[1].mean(0) - last.mean(0)) < 80:
         # A card looks the same upside down, so keep the corner order closest to before.
         corners = min(found[1], np.roll(found[1], 2, axis=0), key=lambda c: np.abs(c - last).sum())
         return cv.getPerspectiveTransform(corners, card_plane), corners
@@ -71,10 +72,10 @@ def sharpen(gray, rough):
 
 
 def check_shape(corners, w, h):
-    """Could these four corners be a real card seen by a phone camera? Returns the result or None."""
+    """Could these four corners be a real card seen by a phone camera? Returns (result, how far off)."""
     if cv.contourArea(corners, True) < 0:
         corners = corners[::-1]
-    found, least = None, .07
+    found, least = None, np.inf
     for turn in (0, 1):  # a long side first, or a short side first
         turned = np.roll(corners, turn, axis=0)
         H = cv.getPerspectiveTransform(card_plane, turned)
@@ -86,4 +87,4 @@ def check_shape(corners, w, h):
             miss = abs(np.log(a / b)) + abs(x @ y) / a / b
             if miss < least:
                 found, least = (np.linalg.inv(H), turned), miss
-    return found
+    return found, least

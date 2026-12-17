@@ -331,13 +331,14 @@ def run(path):
                 if where is not None:
                     found = align(photo, where, 2, side)
             good = bool(found and found[2] >= .32)
-            if camera and not good and want != "bill" and misses >= 10 and (card := find_card(photo)):
+            # A card is the second choice: use it when asked to, or after a full search found no bill.
+            if camera and not good and misses >= 10 and (want == "card" or want == "any" and finder.empty) and (card := find_card(photo)):
                 found, good = (*card, 1, "card"), True
             if camera and not (good and found[3] == "card"):
                 # Search in the background when lost. Double-check while moving and every 2 seconds.
                 # If the two disagree, believe the search, unless a corner is covered and it had to guess.
                 fresh = finder.result(photo)
-                if fresh and fresh[2] >= .32 and (not good or fresh[4].min() > .35 and np.abs(fresh[1] - found[1]).max() > 10):
+                if want != "card" and fresh and fresh[2] >= .32 and (not good or fresh[4].min() > .35 and np.abs(fresh[1] - found[1]).max() > 10):
                     found, good = fresh, True
                     shape = Shape()
                 moving = good and result and np.abs(found[1] - result[1]).max() > 4
@@ -415,6 +416,7 @@ def run(path):
             want = "card" if side != "card" else "bill"
             where = side = result = None
             misses = 10
+            finder.empty = False
             clicks.clear()
             anchor = memory = saved = lost = None
         if key == ord("b"):
