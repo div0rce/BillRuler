@@ -1,4 +1,4 @@
-from bill import cv, np, detect, measure, show
+from bill import cv, np, detect, measure
 
 photo = cv.imread("ruler.jpg")
 result = detect(cv.resize(photo, (800, 800)))
