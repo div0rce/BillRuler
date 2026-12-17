@@ -8,6 +8,7 @@ import cv2 as cv
 import numpy as np
 from edges import PaperCorners
 from finder import Search, detect
+from recover import learn, recheck
 from tracker import align, bill_plane, carry, extract, ref, size, stabilize
 
 
@@ -272,22 +273,25 @@ def run(path):
     frozen = False
     saved = None
     lost = None
+    memory = None
+    count = 0
     def click(event, x, y, flags, data):
-        nonlocal saved, lost, anchor
+        nonlocal saved, lost, anchor, memory
         if event == cv.EVENT_LBUTTONDOWN and result and result[2] >= .32 and top is None and y < photo.shape[0]:
             if lost or len(clicks) == 2:
                 clicks.clear()
             saved = lost = None
             clicks.append(cv.perspectiveTransform(np.float32([[[x,y]]]), result[0])[0,0])
             anchor = remember(extract(photo), result[0], clicks, photo.shape)
+            memory = learn(photo, result[0], clicks)
     cv.namedWindow(title, cv.WINDOW_AUTOSIZE)
     cv.setMouseCallback(title, click)
     photo = result = None
     boxes = []
     misses = 10  # nothing to hold on to yet
-    search = Search()
+    finder = Search()
     paper = PaperCorners()
-    outline = bill_plane
+    edges = bill_plane
     checked = 0
     started = time.time()
     while True:
@@ -310,18 +314,18 @@ def run(path):
             if camera:
                 # Search in the background when lost, and every 2 seconds to double-check.
                 # If the two disagree, the search is right: it looks at the whole photo.
-                fresh = search.result(photo)
+                fresh = finder.result(photo)
                 if fresh and fresh[2] >= .32 and (not good or np.abs(fresh[1] - found[1]).max() > 10):
                     found, good = fresh, True
                 if not good or time.time() - checked > 2:
-                    search.start(photo)
+                    finder.start(photo)
                     checked = time.time()
             misses = 0 if good else misses + 1
             # One bad frame must not move the outline. Wait for 10 before giving up.
             if good or misses > 10:
                 result = stabilize(result, found)
             if good and camera:
-                outline = paper.update(photo, result)
+                edges = paper.update(photo, result)
             if clicks and saved is None:
                 saved = before, old, boxes
             # 2. Carry the boxes and the clicked line over from the last frame.
@@ -334,6 +338,10 @@ def run(path):
                     tracked = relocate(anchor, extract(photo), result[0]) or tracked
                 if clicks and not tracked:
                     tracked = reacquire(source[2], boxes, clicks)
+                # Every third frame is enough, but always check a line that claims to be back.
+                count += 1
+                if memory and (count % 3 == 0 or lost and tracked):
+                    tracked = recheck(memory, photo, result[0], tracked)
                 for prediction in predicted:
                     center = prediction[0].mean(0)
                     if not any(cv.pointPolygonTest(box, tuple(center), False) >= 0 for box, _, _ in boxes):
@@ -345,7 +353,7 @@ def run(path):
                 clicks = tracked
                 saved = None
         # 3. Draw. A lost line stays gray where it was last seen.
-        view, label = render(photo, result, top, clicks if not lost else [], boxes if automatic else [], outline)
+        view, label = render(photo, result, top, clicks if not lost else [], boxes if automatic else [], edges)
         if lost:
             projection = top if top is not None else np.linalg.inv(saved[1][0])
             pts = cv.perspectiveTransform(np.float32([clicks]), projection)[0].astype(int)
@@ -373,7 +381,7 @@ def run(path):
             top = overhead(photo, result[0]) if top is None and result and result[2] >= .32 else None
         if key == ord("r"):
             clicks.clear()
-            anchor = saved = lost = None
+            anchor = memory = saved = lost = None
         if key == ord("v"):
             # Collect photos of one scene from several positions for COLMAP.
             folder = Path(__file__).with_name("captures")
