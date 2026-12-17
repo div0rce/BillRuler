@@ -12,7 +12,7 @@ import cv2 as cv
 import numpy as np
 
 from bill import detect, measure
-from recon import Scene, choose, reconstruct
+from recon import Scene, choose, desk_objects, reconstruct
 
 TITLE = "BillRuler 3D"
 PANEL = (660, 560)  # width and height of the photo panel and of the 3D panel
@@ -62,6 +62,7 @@ class View:
     def __init__(self, photo, bill):
         self.photo, self.bill = photo, bill
         self.scenes, self.notes, self.clouds = [], {}, {}
+        self.items = []  # objects measured automatically
         self.clicks, self.shown = [], 0
         self.heights, self.spin, self.busy = False, False, True
         self.yaw, self.pitch, self.zoom, self.drag = -.5, .9, 1., None
@@ -74,6 +75,9 @@ class View:
         # Sample each 3D point's color from the photo once.
         at = np.clip(found.pixels.round().astype(int), 0, np.array(self.photo.shape[1::-1]) - 1)
         self.clouds[found] = found.inches(found.pixels), self.photo[at[:, 1], at[:, 0]]
+        dense = [s for s in self.scenes + [found] if s.dense]
+        if found.dense and min(dense, key=lambda s: s.error) is found:
+            self.items = desk_objects(self.photo, self.bill, found)
         self.scenes.append(found)  # last, because the window thread reads this list
 
     def project(self, points, center, span):
@@ -108,6 +112,11 @@ class View:
             cv.line(panel, ends[0], ends[-1], (0, 110, 255), 3, cv.LINE_AA)
             for end in ends:
                 cv.circle(panel, end, 6, (255, 255, 255), -1, cv.LINE_AA)
+        for i, (_, corners, *_rest) in enumerate([] if self.clicks else self.items):
+            spots = self.project(corners, center, span)[0].round().astype(int)
+            for a in range(4):  # bottom, top and upright edges of the 3D box
+                for start, end in ((a, (a + 1) % 4), (a + 4, (a + 1) % 4 + 4), (a, a + 4)):
+                    cv.line(panel, spots[start], spots[end], COLORS[i % len(COLORS)], 2, cv.LINE_AA)
         write(panel, scene.name, (12, 24))
         return panel
 
@@ -125,6 +134,12 @@ class View:
             cv.line(small, ends[0], ends[-1], (0, 110, 255), 3, cv.LINE_AA)
             for end in ends:
                 cv.circle(small, end, 6, (255, 255, 255), -1, cv.LINE_AA)
+        for i, (outline, *_rest) in enumerate([] if self.clicks else self.items):
+            spots = (outline * self.fit).round().astype(np.int32)
+            cv.polylines(small, [spots], True, COLORS[i % len(COLORS)], 2, cv.LINE_AA)
+            x, y = spots.mean(0).astype(int)
+            cv.circle(small, (int(x), int(y)), 14, (20, 20, 20), -1, cv.LINE_AA)
+            write(small, str(i + 1), (int(x) - 5, int(y) + 6))
         panel[:small.shape[0], :small.shape[1]] = small[:PANEL[1], :PANEL[0]]
         return panel
 
@@ -150,8 +165,12 @@ class View:
                     write(table, f"above table {height[0]:.1f}, {height[1]:.1f} in    bill fit {error:.2f} in", (830, y), (190, 190, 190))
                 y += 26
         else:
-            write(table, "Click two points on the photo", (14, y), (255, 255, 255))
-            y += 26
+            write(table, "Click two points on the photo to measure anything yourself", (14, y), (255, 255, 255))
+            y += 30
+            for i, (_, _, length, width, height) in enumerate(self.items[:6]):
+                text = f"{i + 1}.  {length:.1f} x {width:.1f} in" + (f"  x {height:.1f} in tall" if height else "  flat")
+                write(table, text, (14 + i // 3 * 440, y + i % 3 * 26), COLORS[i % len(COLORS)])
+            y += 26 * min(3, len(self.items))
         for method, note in self.notes.items():
             write(table, f"{method}: {note}", (14, y), (120, 120, 120))
             y += 26
@@ -255,6 +274,8 @@ def main():
         print(f"Answer: {inches:.2f} in. {verdict(source, miss)}")
         for method, inches, height, error in readings(bill, view.scenes, view.clicks):
             print(f"{method:24} {inches:6.2f} in")
+    for i, (_, _, length, width, height) in enumerate(view.items):
+        print(f"Object {i + 1}: {length:.1f} x {width:.1f} x {height:.1f} in")
     for method, note in view.notes.items():
         print(f"{method}: {note}")
     if not cv.imwrite(args.save, view.draw()):

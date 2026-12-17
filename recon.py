@@ -11,7 +11,7 @@ from pathlib import Path
 import cv2 as cv
 import numpy as np
 
-from bill import size
+from bill import objects, size
 
 MODEL = Path(__file__).with_name("models") / "model.onnx"
 
@@ -25,6 +25,7 @@ class Scene:
         self.depth_at = depth_at        # function: Nx2 pixels -> N depths
         self.pixels = np.float64(pixels)  # pixels to draw in the point cloud
         self.distortion = distortion    # lens distortion, only COLMAP finds one
+        self.dense = False              # True when every pixel has its own depth
         self.scale, self.R, self.t, self.error = 1., np.eye(3), np.zeros(3), np.inf
 
     def lift(self, pixels):
@@ -102,14 +103,19 @@ def dense_scene(name, depth, K, shape):
     def depth_at(pixels):
         # Pixel centers sit at half-integers when an image is resized.
         at = np.float32((pixels + .5) * ratio - .5)
-        return cv.remap(np.float32(depth), at[:, :1], at[:, 1:], cv.INTER_LINEAR,
-                        borderMode=cv.BORDER_REPLICATE)[:, 0].astype(float)
+        # cv.remap accepts at most 32767 rows, so look them up in chunks.
+        parts = [cv.remap(np.float32(depth), part[:, :1], part[:, 1:], cv.INTER_LINEAR,
+                          borderMode=cv.BORDER_REPLICATE)[:, 0]
+                 for part in np.array_split(at, len(at) // 30000 + 1)]
+        return np.concatenate(parts).astype(float)
 
     v, u = np.mgrid[2:rows - 2:3, 2:cols - 2:3]
     pixels = (np.c_[u.ravel(), v.ravel()] + .5) / ratio - .5
     # Networks smear depth across object edges. Hide those points from the cloud.
     slope = cv.morphologyEx(np.float32(depth), cv.MORPH_GRADIENT, np.ones((3, 3))) / depth
-    return Scene(name, K, depth_at, pixels[slope[v, u].ravel() < .03])
+    scene = Scene(name, K, depth_at, pixels[slope[v, u].ravel() < .03])
+    scene.dense = True
+    return scene
 
 
 def network_size(shape, longest, patch=14):
@@ -218,6 +224,63 @@ def nearby_depth(points, depth, count=16):
     return depth_at
 
 
+def desk_objects(photo, bill, scene, lowest=.4, step=4):
+    """Measure everything on the desk without any clicks.
+
+    Returns a list of (outline in pixels, 3D box corners in inches, length, width,
+    height). Raised things come from the height map. Flat rectangles, such as a
+    card or a sheet of paper, have no height to see, so they come from their edges.
+    """
+    h, w = photo.shape[:2]
+    v, u = np.mgrid[0:h:step, 0:w:step]
+    xyz = scene.inches(np.c_[u.ravel(), v.ravel()])
+    # The bill is small, so a tiny tilt error there grows across the desk. Fit the
+    # desk itself as z = ax + by + c, letting points far from that plane fade out.
+    A = np.c_[xyz[:, :2], np.ones(len(xyz))]
+    near = np.linalg.norm(xyz[:, :2] - size / 2, axis=1) < 24  # ignore the far background
+    weight = near * np.exp(-(xyz[:, 2] / 1.) ** 2)
+    for _ in range(15):
+        desk = np.linalg.lstsq(A * weight[:, None], xyz[:, 2] * weight, rcond=None)[0]
+        weight = near * np.exp(-((xyz[:, 2] - A @ desk) / .3) ** 2)
+    height = (xyz[:, 2] - A @ desk).reshape(u.shape)
+
+    raised = np.uint8((height > lowest) & near.reshape(u.shape))
+    raised = cv.morphologyEx(raised, cv.MORPH_OPEN, np.ones((5, 5), np.uint8))
+    count, labels, stats, _ = cv.connectedComponentsWithStats(raised)
+    bill_mask = np.zeros(u.shape, np.uint8)
+    cv.fillConvexPoly(bill_mask, (bill[1] / step).round().astype(np.int32), 1)
+    found, taken = [], np.zeros(u.shape, np.uint8)
+    for i in range(1, count):
+        x, y, bw, bh, area = stats[i]
+        blob = labels == i
+        if area < 60 or np.any(blob & (bill_mask > 0)):
+            continue
+        taken |= np.uint8(blob)
+        if x == 0 or y == 0 or x + bw == u.shape[1] or y + bh == u.shape[0]:
+            continue  # cut off by the photo, so its size is unknown
+        points, z = xyz[blob.ravel()], height[blob]
+        # Depth smears at edges, so drop the farthest few points before fitting.
+        rect = cv.minAreaRect(np.float32(points[:, :2]))
+        turn = cv.transform(np.float32(points[None, :, :2]), cv.getRotationMatrix2D((0, 0), rect[2], 1))[0]
+        low, high = np.percentile(turn, [1, 99], axis=0)
+        base = np.float32([[low[0], low[1]], [high[0], low[1]], [high[0], high[1]], [low[0], high[1]]])
+        base = cv.transform(base[None], cv.getRotationMatrix2D((0, 0), -rect[2], 1))[0]
+        top = np.percentile(z, 90)
+        ground = np.c_[base, np.ones(4)] @ desk
+        corners = np.vstack([np.c_[base, ground], np.c_[base, ground + top]])
+        width, length = sorted(high - low)
+        outline = max(cv.findContours(np.uint8(blob), cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE)[0], key=cv.contourArea)
+        found.append((outline[:, 0] * step, corners, length, width, top))
+    for box, length, width in objects(photo, bill):
+        outline = cv.perspectiveTransform(np.float32(box)[None], np.linalg.inv(bill[0]))[0]
+        mask = np.zeros(u.shape, np.uint8)
+        cv.fillConvexPoly(mask, (outline / step).round().astype(np.int32), 1)
+        if mask.any() and np.mean(taken[mask > 0]) < .2:  # not already found as raised
+            corners = np.vstack([np.c_[box, np.zeros(4)]] * 2)
+            found.append((outline.round().astype(int), corners, length, width, 0.))
+    return sorted(found, key=lambda item: -item[2] * item[3])
+
+
 def reconstruct(photos, bill, vggt_path=None, name=""):
     """Run every available method, fastest first, yielding (method, scene or reason)."""
     jobs = {"DA3": lambda: da3(photos[:1])}
@@ -230,5 +293,5 @@ def reconstruct(photos, bill, vggt_path=None, name=""):
     for method, job in jobs.items():
         try:
             yield method, job().align(bill[0])
-        except (RuntimeError, ValueError, KeyError, np.linalg.LinAlgError) as problem:
+        except (RuntimeError, ValueError, KeyError, cv.error, np.linalg.LinAlgError) as problem:
             yield method, str(problem)
