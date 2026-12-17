@@ -77,9 +77,8 @@ def corner_shift(before, after):
 
 def find(photo, sides=tuple(scans)):
     """Photo -> (pixel-to-inch homography, corners, support, side), or None if not sure."""
-    gray = cv.cvtColor(photo, cv.COLOR_BGR2GRAY)
-    seen = describe(gray)
-    # 1. Rough outline. Try the three sides and turns with the most matches.
+    seen = describe(cv.cvtColor(photo, cv.COLOR_BGR2GRAY))
+    # Rough outline. Try the three sides and turns with the most matches.
     rough, most = None, 11
     pairs = sorted(((*match(turn, seen), name) for name in sides for turn in turns[name]), key=lambda p: -len(p[0]))
     for a, c, name in pairs[:3]:
@@ -88,20 +87,24 @@ def find(photo, sides=tuple(scans)):
         M, mask = cv.findHomography(a, c, cv.RANSAC, 8, maxIters=500)
         if M is not None and mask.sum() > most:
             rough, most, side = M, mask.sum(), name
-    if rough is None:
-        return
-    corners = cv.perspectiveTransform(flat_frame[None], rough)[0]
-    # 2. Flatten, match nearby, move each corner.
+    if rough is not None:
+        return lock(photo, cv.perspectiveTransform(flat_frame[None], rough)[0], side)
+
+
+def lock(photo, corners, side):
+    """Rough outline -> exact result, or None if the print does not confirm it."""
+    gray = cv.cvtColor(photo, cv.COLOR_BGR2GRAY)
     for reach in (80, 40):
         if not cv.isContourConvex(corners) or cv.contourArea(corners) < 3500:
             return
+        # Flatten the bill, match nearby, move each corner.
         M, flat = flatten(gray, corners)
         a, c = match(upright[side], describe(flat), reach)
         if len(a) < 40:
             return
         corners = cv.perspectiveTransform(corner_shift(a, c)[None], M)[0]
     found = align(photo, corners, 4, side)
-    # 3. Still shifted after align()? Then it locked on to the wrong print.
+    # Still shifted after align()? Then it locked on to the wrong print.
     if found and leftover(gray, found[1], side) < 12:
         return found
 
@@ -118,29 +121,40 @@ def detect(photo):
 
 
 class Search:
-    """Runs find() in the background, because it is too slow to run on every frame."""
+    """Runs XFeat in the background, because it is too slow to run on every frame."""
 
     def __init__(self):
-        self.thread = self.photo = self.found = None
+        self.thread = self.found = None
+        self.photos = []  # every frame since the search began
 
-    def start(self, photo, sides=tuple(scans)):
-        """Begin a search, unless one is still running."""
+    def start(self, photo, known=None):
+        """Begin a search, unless one is still running. known is the result to double-check."""
         if self.thread is None:
-            self.photo = photo
-            self.thread = threading.Thread(target=self.work, args=[sides], daemon=True)
+            self.photos = [photo]
+            self.thread = threading.Thread(target=self.work, args=[photo, known], daemon=True)
             self.thread.start()
 
-    def work(self, sides):
-        self.found = find(self.photo, sides)
+    def work(self, photo, known):
+        if known:
+            # Check only the bill we follow, so two bills on the desk cannot fight.
+            _, corners, _, side = known
+            self.found = lock(photo, corners, side) or find(photo, [side])
+        else:
+            self.found = find(photo)
 
     def result(self, photo):
         """The finished search moved onto the newest frame, or None."""
-        if self.thread is None or self.thread.is_alive():
+        if self.thread is None:
+            return
+        self.photos.append(photo)
+        if self.thread.is_alive():
             return
         self.thread = None
         if self.found:
             _, corners, _, side = self.found
-            return align(photo, carry(self.photo, photo, corners, side), 2, side)
+            for before, after in zip(self.photos, self.photos[1:]):
+                corners = carry(before, after, corners, side)
+            return align(photo, corners, 2, side)
 
     def wait(self):
         """Let a running search end. Quitting in the middle of one prints errors."""

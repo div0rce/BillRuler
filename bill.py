@@ -9,7 +9,7 @@ import numpy as np
 from edges import PaperCorners
 from finder import Search, detect
 from recover import learn, recheck
-from tracker import align, bill_plane, carry, extract, ref, scans, size, stabilize
+from tracker import align, bill_plane, carry, extract, ref, size, stabilize
 
 
 def measure(detection, clicks):
@@ -313,14 +313,14 @@ def run(path):
                 found = align(photo, carry(before, photo, result[1], side), 2, side)
             good = bool(found and found[2] >= .32)
             if camera:
-                # Search in the background when lost, and every 2 seconds to double-check.
+                # Search in the background when lost. Double-check while moving and every 2 seconds.
                 # If the two disagree, the search is right: it looks at the whole photo.
                 fresh = finder.result(photo)
                 if fresh and fresh[2] >= .32 and (not good or fresh[3] == found[3] and np.abs(fresh[1] - found[1]).max() > 10):
                     found, good = fresh, True
-                if not good or time.time() - checked > 2:
-                    # While following a bill, check only that one, so two bills on the desk cannot fight.
-                    finder.start(photo, [side] if good else tuple(scans))
+                moving = good and result and np.abs(found[1] - result[1]).max() > 4
+                if not good or moving or time.time() - checked > 2:
+                    finder.start(photo, found if good else None)
                     checked = time.time()
             misses = 0 if good else misses + 1
             # One bad frame must not move the outline. Wait for 10 before giving up.
