@@ -1,0 +1,97 @@
+"""Give the live 3D view real shape: Depth Anything 3 guesses how high things stand.
+
+The network runs in the background on one frame at a time. It is only for looking: lengths still
+come from the table matrix, without any depth.
+"""
+import threading
+import time
+from types import SimpleNamespace
+
+import cv2 as cv
+import numpy as np
+
+from table import pose
+
+STEP = 5  # one corner of the surface for every 5th photo pixel
+FAR = 450  # mm from the ruler
+
+
+def build(photo, result, version):
+    """One frame -> points in mm on the table and the triangles between them."""
+    from recon import da3  # loaded late, because the network takes a second to open
+    scene = da3([photo], 392).align(result[0])  # the ruler turns the network's units into mm
+    h, w = photo.shape[:2]
+    u, v = np.meshgrid(np.linspace(0, w - 1, w // STEP), np.linspace(0, h - 1, h // STEP))
+    pixels = np.c_[u.ravel(), v.ravel()]
+    # The first few mm of height are noise. Fade them out, so the table and the bill are truly flat.
+    high = cv.medianBlur(np.float32(scene.mm(pixels)[:, 2]).reshape(u.shape), 5).ravel()
+    high = np.maximum(high, 0) * np.clip((high - 6) / 8, 0, 1)
+    # Follow the line of sight of every pixel from the phone down to that height.
+    R, t, K = pose(photo.shape, result[0])
+    eye = -R.T @ t
+    sight = np.c_[pixels, np.ones(len(pixels))] @ np.linalg.inv(K).T @ R
+    down = sight[:, 2] > 1e-3  # the others go over the horizon
+    high = np.minimum(high, .8 * -eye[2])
+    points = eye + sight * ((-high - eye[2]) / np.where(down, sight[:, 2], 1))[:, None]
+    home = cv.perspectiveTransform(result[1].mean(0)[None, None], result[0])[0, 0]
+    good = down & (np.abs(points[:, :2] - home).max(1) < FAR)
+    # Two triangles in every square of the grid. Leave out squares that bridge a gap in depth.
+    n = np.arange(len(pixels)).reshape(u.shape)
+    a, b, c, d = n[:-1, :-1].ravel(), n[:-1, 1:].ravel(), n[1:, :-1].ravel(), n[1:, 1:].ravel()
+    four = np.stack([a, b, c, d])
+    ahead = (points @ R.T + t)[:, 2]
+    whole = good[four].all(0) & (ahead[four].max(0) / ahead[four].min(0) < 1.12)
+    faces = np.int32(np.r_[np.c_[a, b, c][whole], np.c_[b, d, c][whole]])
+    return SimpleNamespace(points=np.float32(points), faces=faces, version=version)
+
+
+def paint(view, shape, photo, result, K, R, t):
+    """Draw the surface on the view, seen by the camera K, R, t, with the newest photo on it."""
+    h, w = view.shape[:2]
+    # Where each point is in this photo. The renderer blends these places across the triangles
+    # like colors, and then the photo itself is looked up there, so the print stays sharp.
+    R1, t1, K1 = pose(photo.shape, result[0])
+    spots = (shape.points @ R1.T + t1) @ K1.T
+    spots = np.float32(np.c_[spots[:, :2] / spots[:, 2:], 0 * spots[:, 0]])
+    look = np.eye(4, dtype="f")
+    look[:3] = np.diag([1, -1, -1]) @ np.c_[R, t]  # the renderer's y and z axes point the other way
+    half = h // 2, w // 2  # half the size is enough for places
+    place, depth = np.full((*half, 3), -1e5, np.float32), np.full(half, 1e5, np.float32)
+    settings = cv.TriangleRasterizeSettings()
+    settings.setShadingType(cv.RASTERIZE_SHADING_SHADED)
+    settings.setCullingMode(cv.RASTERIZE_CULLING_NONE)
+    cv.triangleRasterize(shape.points, shape.faces, spots, place, depth, look, 2 * np.arctan(h / 2 / K[1, 1]), 10, 1e5, settings)
+    x, y, _ = cv.split(cv.resize(place, (w, h)))
+    top = cv.remap(photo, x, y, cv.INTER_LINEAR)
+    keep = cv.bitwise_and(cv.inRange(x, 0, photo.shape[1] - 1), cv.inRange(y, 0, photo.shape[0] - 1))
+    keep = cv.cvtColor(cv.blur(cv.erode(keep, None), (3, 3)), cv.COLOR_GRAY2BGR)
+    return cv.add(cv.multiply(top, keep, scale=1 / 255), cv.multiply(view, 255 - keep, scale=1 / 255))
+
+
+class Relief:
+    """Runs build() in the background and keeps the newest surface."""
+
+    def __init__(self):
+        self.shape = self.thread = self.seen = None
+        self.last = -1e9
+        self.working = True  # False when the network is missing
+
+    def update(self, photo, result, version, big):
+        """Look again when the picture has changed. More often while the 3D view is the big one."""
+        if self.shape and self.shape.version != version:
+            self.shape = None  # the table was measured again, so the mm start somewhere else
+        wait = 1 if self.shape is None else 3 if big else 15
+        if not self.working or self.thread and self.thread.is_alive() or time.time() - self.last < wait:
+            return
+        tiny = cv.resize(photo, (32, 24), interpolation=cv.INTER_AREA)
+        if self.shape is None or cv.absdiff(tiny, self.seen).max() > 40:
+            self.last, self.seen = time.time(), tiny
+            self.thread = threading.Thread(target=self.work, args=(photo, result, version), daemon=True)
+            self.thread.start()
+
+    def work(self, photo, result, version):
+        try:
+            self.shape = build(photo, result, version)
+        except Exception as problem:  # without the network the 3D view is just flat
+            print("No 3D shape:", problem, flush=True)
+            self.working = False

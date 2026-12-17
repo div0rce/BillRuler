@@ -21,7 +21,7 @@ STEPS = [
      lambda g: g.travel > 150 and len(g.now.clicks) == 2 and g.now.lost is None),
     ("2", "Press 2 for the view from above", "The same photo, seen through another matrix",
      lambda g: g.screen.order[0] == "overhead"),
-    ("3", "Press 3 for 3D, then drag to turn it", "The blue shape is the phone, at its real place",
+    ("3", "Press 3 for 3D, then drag to turn it", "Real heights. The blue shape is the phone, at its real place",
      lambda g: g.screen.order[0] == "table" and g.screen.turned),
     (None, "Lift the bill off the table", "The table stays put, and the bill hangs at its real height",
      lambda g: g.now.quad is not None and g.now.height > 30),

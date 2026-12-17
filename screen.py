@@ -8,6 +8,7 @@ import time
 import cv2 as cv
 import numpy as np
 
+from relief import Relief, paint
 from table import FOCAL, pose
 from tracker import bill_plane
 
@@ -80,7 +81,7 @@ def orbit(frame, size, yaw, pitch, zoom):
     R = cv.Rodrigues(np.array([-pitch, 0, 0]))[0] @ cv.Rodrigues(np.array([0, 0, yaw - turn]))[0]
     away = 2.5 * across
     focal = zoom * .95 * away * size[0] / across
-    K = np.array([[focal, 0, size[0] / 2], [0, focal, size[1] * .56], [0, 0, 1]])
+    K = np.array([[focal, 0, size[0] / 2], [0, focal, size[1] / 2], [0, 0, 1]])
     return K, R, R @ [-x, -y, 0] + [0, 0, away]
 
 
@@ -203,6 +204,7 @@ class Screen:
         self.drag = self.canvas = self.shown = self.opened = self.note = None
         self.turned = False  # has the 3D view been dragged yet?
         self.places, self.matrices = {}, {}
+        self.relief, self.waiting = Relief(), None
 
     def enlarge(self, name):
         i = self.order.index(name)
@@ -235,7 +237,11 @@ class Screen:
         self.layout(photo.shape)
         if result:
             self.frame = glide(self.frame, framing(photo.shape, result))
-            if self.opened is None:
+            self.waiting = self.waiting or time.time()
+            if now.quad is None and not now.paused:
+                self.relief.update(photo, result, now.version, self.order[0] == "table")
+            # Play the opening when the 3D shape is ready, or without it after 5 seconds.
+            if self.opened is None and (self.relief.shape or not self.relief.working or time.time() - self.waiting > 5):
                 self.opened = time.time()
         clicks = now.clicks if now.lost is None else []
         self.matrices = {name: self.matrices[name] for name in self.matrices if result}
@@ -310,7 +316,13 @@ class Screen:
                 line(view, project(P, [[x - 500, y + i, 0], [x + 500, y + i, 0]]), (44, 40, 36))
         # While the bill is in a hand, show the table from just before, and the bill above it.
         photo, result = now.desk if now.quad else (now.photo, now.result)
-        view = flat_view(photo, result, matrix, size, seconds >= FLY, view)
+        shape = self.relief.shape
+        if shape and shape.version == now.version:
+            # The flat photo, darker, fills what the phone cannot see. The real shapes go on top.
+            floor = flat_view(photo, result, matrix, size, seconds >= FLY, view)
+            view = paint(cv.addWeighted(floor, .4, view, .6, 0), shape, photo, result, K, R, t)
+        else:
+            view = flat_view(photo, result, matrix, size, seconds >= FLY, view)
         view, _ = render(photo, result, matrix, clicks, [], None if now.quad else now.outline, view)
         if now.quad:
             self.lifted(view, now, P)

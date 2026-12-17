@@ -13,6 +13,8 @@ import cv2 as cv
 import numpy as np
 
 import guide
+import recon
+import relief
 import live as live_module
 import screen as screen_module
 from card import CARD, card_plane
@@ -21,10 +23,21 @@ from live import Live
 from screen import Screen
 from tracker import bill_plane, size
 
+recon.da3 = lambda photos, longest: Block()  # the network itself is tested in check3d.py
 rng = np.random.default_rng(472)
 W, H = 800, 600
 K = np.array([[960., 0, W/2], [0, 960, H/2], [0, 0, 1]])
 DESK = 700, 560  # mm
+
+
+class Block:
+    """Stands in for Depth Anything 3: everything below pixel row 420 is a flat block, 60 mm high."""
+
+    def align(self, H):
+        return self
+
+    def mm(self, pixels):
+        return np.c_[pixels, np.where(pixels[:, 1] > 420, 60., 0)]
 
 
 class Clock:
@@ -240,6 +253,28 @@ def test_bill_first_seen_in_a_hand():
     assert now.quad is None and error < 2
 
 
+def test_3d_view_is_3d():
+    """The 3D view must show real heights, and must match the photo when seen from the phone."""
+    live, size = start(), (W, H)
+    now = live.now
+    shape = relief.build(now.photo, now.result, 0)
+    R, t, lens = live_module.pose(now.photo.shape, now.result[0])
+    place = screen_module.project(lens @ np.c_[R, t], shape.points)
+    block = place[:, 1] > 430
+    assert np.abs(shape.points[block, 2] + 60).max() < 1, "the block is not 60 mm high"
+    seen = relief.paint(np.zeros_like(now.photo), shape, now.photo, now.result, lens, R, t)
+    inside = np.s_[150:400, 250:550]
+    off = cv.absdiff(seen[inside], now.photo[inside]).mean()
+    print(f"  60 mm block is {-shape.points[block, 2].mean():.1f} mm high, and differs from the photo by {off:.1f} of 255")
+    assert off < 6
+    screen = Screen()
+    screen.enlarge("table")
+    for _ in range(5):
+        screen.draw(feed(live, scene(phone())))
+        screen.relief.thread.join()
+    assert screen.relief.shape, "the window shows a flat 3D view"
+
+
 def test_object_taken_and_put_back():
     """The line must wait while its object is gone, and return within a second."""
     live = start()
@@ -262,7 +297,7 @@ def test_card():
     for _ in range(40):
         now = feed(live, scene(phone(), card=(-60, -95, 10)))
     assert now.side == "card"
-    truth = see(phone(), flat(card_plane, -120, 60, 10))
+    truth = see(phone(), flat(card_plane, -60, -95, 10))
     miss = min(np.abs(np.roll(outline(now), 2 * k, axis=0) - truth).max() for k in (0, 1))
     live.switch()
     for _ in range(40):

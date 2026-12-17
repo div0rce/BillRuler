@@ -238,4 +238,4 @@ class Live:
             side=self.side if bill else None, eye=eye,
             flat=bool(result and bill and self.table.proven and not lifted), resting=self.table.resting,
             height=float(-quad[0][:, 2].mean()) if quad else 0,
-            note=self.capture.note() if self.capture else None)
+            version=self.table.version, note=self.capture.note() if self.capture else None)

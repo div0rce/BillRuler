@@ -11,7 +11,8 @@ from pathlib import Path
 import cv2 as cv
 import numpy as np
 
-from bill import size
+from card import CARD
+from tracker import size
 
 MODEL = Path(__file__).with_name("models") / "model.onnx"
 
@@ -33,12 +34,12 @@ class Scene:
         rays = cv.undistortPoints(pixels, self.K, self.distortion)[:, 0]
         return np.c_[rays, np.ones(len(rays))] * self.depth_at(pixels[:, 0])[:, None]
 
-    def align(self, pixel_to_mm):
-        """Find the scale, rotation and shift that put the bill where it belongs."""
+    def align(self, pixel_to_mm, ruler=size):
+        """Find the scale, rotation and shift that put the bill (or card) where it belongs."""
         # A grid over the bill, so one bad depth cannot decide the scale.
         # It stays inside the edge, where depth maps blur into the table.
         x, y = np.meshgrid(np.linspace(.08, .92, 13), np.linspace(.12, .88, 7))
-        world = np.c_[x.ravel(), y.ravel()] * size
+        world = np.c_[x.ravel(), y.ravel()] * ruler
         pixels = cv.perspectiveTransform(world[None], np.linalg.inv(pixel_to_mm))[0]
         self.scale, self.R, self.t = similarity(self.lift(pixels), np.c_[world, 0 * world[:, 0]])
         # RMS distance between the aligned 3D bill and a perfect flat bill.
@@ -234,8 +235,9 @@ def reconstruct(photos, bill, vggt_path=None, name=""):
     if vggt_path and Path(vggt_path).exists():
         jobs["VGGT"] = lambda: vggt(vggt_path, photos[0], name)
     jobs["COLMAP"] = lambda: colmap(photos)
+    ruler = CARD if bill[3] == "card" else size  # a card is smaller than a bill
     for method, job in jobs.items():
         try:
-            yield method, job().align(bill[0])
+            yield method, job().align(bill[0], ruler)
         except (RuntimeError, ValueError, KeyError, cv.error, np.linalg.LinAlgError) as problem:
             yield method, str(problem)
