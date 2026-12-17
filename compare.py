@@ -4,16 +4,21 @@
     python compare.py folder_of_photos   about 8 photos of one scene: adds COLMAP
 """
 import argparse
+import shutil
+import subprocess
 import sys
 import threading
 import time
+import webbrowser
 from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
 
 import cv2 as cv
 import numpy as np
 
-from recon import Scene, choose, da3_session, reconstruct
+from card import CARD
+from recon import Scene, choose, da3_session, reconstruct, vggt
+from tracker import size
 from screen import BACK, FONT, GAP, GRAY, GREEN, ORANGE, WHITE, line, write
 
 TITLE = "BillRuler: compare methods"
@@ -24,11 +29,14 @@ AMBER, DIM = (0, 190, 255), (120, 120, 120)
 FOCAL = 1000  # of the orbit camera, in pixels
 REACH = 400  # show the table this many mm around the ruler
 STEP = 8  # one corner of the 3D surface every 8 photo pixels
+# vggt_colab.ipynb in Google Drive. Only its owner can open this link.
+COLAB = "https://colab.research.google.com/"
+DOWNLOADS = Path.home() / "Downloads"
 METHODS = {"Single scale": "Baseline: every pixel is worth the same",
            "Homography": "Treats everything as flat on the table",
            "DA3": "AI guess of depth from one photo",
            "DA3 multi-view": "Same AI, looking at all photos together",
-           "VGGT": "Bigger AI, run on Google Colab",
+           "VGGT": "Bigger AI, made on Google Colab",
            "COLMAP": "Matches points between many photos"}
 HELP = [("Click photo or 3D", "measure between two points"), ("Click a method", "show its 3D result"),
         ("Drag / scroll in 3D", "turn / zoom"), ("S", "spin"), ("R", "clear the line"), ("Q", "quit")]
@@ -102,6 +110,7 @@ class View:
         self.yaw, self.pitch, self.zoom, self.intro = .5, .85, 1., 0.
         self.spin, self.help, self.drag, self.moved, self.touched = False, False, None, False, False
         self.busy, self.problem, self.since = True, "", time.time()
+        self.path = self.name = self.asked = None  # VGGT: its file, our photo's name, when Colab was opened
         self.changed, self.stale, self.spots = True, True, None
         self.empty = np.full((PANEL[1], PANEL[0], 3), (20, 18, 16), np.uint8)
         # The photo tile shares the right column with the small photos and the list.
@@ -214,6 +223,8 @@ class View:
         self.draw_line(view, camera, method)
         write(view, method, (15, 29), (0, 0, 0), 18, 700)
         write(view, method, (14, 28), WHITE, 18, 700)
+        if method == "Homography":
+            write(view, "Flat on purpose: this method thinks tall things lie on the table, so they smear", (14, 50), GRAY, 15)
         if not self.touched:
             write(view, "Drag to turn, scroll to zoom", (14, PANEL[1] - 16), GRAY, 15)
         return view
@@ -386,6 +397,8 @@ class View:
             row = (y - self.top) // ROW
             if 0 <= x < self.tile[0] and 0 <= y < self.tile[1]:
                 self.click(np.array([x, y]) / self.fit)
+            elif x >= 0 and 0 <= row < len(METHODS) and list(METHODS)[row] == "VGGT" and "VGGT" not in self.clouds:
+                self.colab()
             elif x >= 0 and 0 <= row < len(METHODS) and list(METHODS)[row] in self.clouds:
                 self.shown = list(METHODS)[row]
                 self.refresh()
@@ -400,6 +413,34 @@ class View:
             # A press without a drag is a click on the surface. spots says which photo pixel is there.
             if not self.moved and in_3d and self.spots is not None and self.spots[y, x].min() >= 0:
                 self.click(self.spots[y, x, :2].astype(float))
+
+    def colab(self):
+        """Open the notebook and the folder with the photos. fetch() waits for the result."""
+        if not self.path or self.asked or not self.bill:
+            return
+        self.asked = time.time()
+        webbrowser.open(COLAB)
+        if sys.platform == "darwin":
+            subprocess.run(["open", str(self.path.parent)])
+        self.found["VGGT"] = "Run all in Colab, pick the photos. Waiting..."
+        self.refresh()
+
+    def fetch(self):
+        """Take vggt.npz from Downloads as soon as Colab has made it."""
+        ready = [f for f in DOWNLOADS.glob("vggt*.npz") if f.stat().st_mtime > self.asked]
+        if not ready:
+            return
+        newest = max(ready, key=lambda f: f.stat().st_mtime)
+        try:
+            scene = vggt(newest, self.photo, self.name).align(self.bill[0], CARD if self.bill[3:4] == ("card",) else size)
+        except Exception as problem:  # still downloading, or made from other photos
+            self.found["VGGT"] = str(problem)[:62]
+            self.refresh()
+            return
+        shutil.copyfile(newest, self.path)  # next time it opens at once
+        self.asked = None
+        self.add("VGGT", scene)
+        self.shown = "VGGT"
 
     def click(self, pixel):
         if self.bill:
@@ -468,8 +509,9 @@ def solve(view, names, path):
         vggt_path = path / "vggt.npz" if path.is_dir() else path.with_suffix(".vggt.npz")
         if len(photos) < 2:
             view.found["DA3 multi-view"] = "Needs photos from several places"
+        view.path, view.name = vggt_path, names[i]
         if not vggt_path.exists():
-            view.found["VGGT"] = "Too big for this Mac. Run the Colab notebook"
+            view.found["VGGT"] = "Too big for this Mac. Click to run it on Colab"
         wait([network])
         for method, found in reconstruct(view.photos, bill, vggt_path, names[i]):
             view.add(method, found)
@@ -483,12 +525,15 @@ def show(view, names, path):
     threading.Thread(target=solve, args=(view, names, path), daemon=True).start()
     cv.namedWindow(TITLE, cv.WINDOW_AUTOSIZE)
     cv.setMouseCallback(TITLE, view.mouse)
-    before = second = time.time()
+    before = second = looked = time.time()
     while True:
         now = time.time()
         if view.busy and now - second > 1:  # count the seconds while a method runs
             second = now
             view.refresh()
+        if view.asked and now - looked > 1:
+            looked = now
+            view.fetch()
         moving = view.tick(min(now - before, .05))
         before = now
         if moving:

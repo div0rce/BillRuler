@@ -92,7 +92,9 @@ A card is flat and stiff, so it is a better ruler than a creased bill.
 One photo gives the homography and DA3. A folder of photos of one scene adds DA3
 multi-view and COLMAP. Use one folder per scene and take 8 to 15 overlapping photos,
 moving the camera between them instead of only turning it. Nothing in the scene may
-move. For VGGT, follow the steps in `vggt_colab.ipynb`.
+move. For VGGT, click its name: Colab and the photo folder open, and the result is loaded when it
+is downloaded. The link in `compare.py` is private, so upload `vggt_colab.ipynb` to your own Drive and
+change it.
 
 Click two points in the photo. Click the name of a method to see its 3D result. Drag to turn
 and scroll to zoom.

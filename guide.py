@@ -13,11 +13,11 @@ from table import pose
 
 # (key to press or None, what to do, smaller explanation, test that it happened)
 STEPS = [
-    (None, "Lay the bill flat on the table", "It is the ruler: every US bill is 155.96 x 66.29 mm",
-     lambda g: g.now.side and g.now.side != "card" and g.now.flat),
-    (None, "Click both ends of an object", "Choose something flat, next to the bill",
+    (None, "Lay a bill or a card flat on the table", "It is the ruler, because its size is always the same",
+     lambda g: g.now.side and g.now.flat),
+    (None, "Click both ends of an object", "Choose something flat, next to the ruler",
      lambda g: len(g.now.clicks) == 2 and g.now.lost is None),
-    ("o", "Press O, then click a flat object", "MobileSAM finds its outline, the bill gives its size",
+    ("o", "Press O, then click a flat object", "MobileSAM finds its outline, the ruler gives its size",
      lambda g: g.now.thing is not None),
     (None, "Move the phone around slowly", "The line stays on the object from every angle",
      lambda g: g.travel > 150 and len(g.now.clicks) == 2 and g.now.lost is None),
@@ -25,12 +25,12 @@ STEPS = [
      lambda g: g.screen.order[0] == "overhead"),
     ("3", "Press 3 for 3D, then drag to turn it", "Real heights. The blue shape is the phone, at its real place",
      lambda g: g.screen.order[0] == "table" and g.screen.turned),
-    (None, "Move the bill to another spot", "The line stays, because the table is remembered",
+    (None, "Move the ruler to another spot", "The line stays, because the table is remembered",
      lambda g: g.moved and g.now.flat),
-    ("c", "Press C to measure with a bank card", "No print to read: it is found by its shape alone",
-     lambda g: g.now.side == "card"),
-    ("c", "Press C again to go back to the bill", "Bills are found by their print, front and back",
-     lambda g: g.now.side and g.now.side != "card"),
+    ("c", "Press C to switch between bill and card", "Bills are found by their print, cards by their shape",
+     lambda g: g.now.side and (g.now.side == "card") != (g.first == "card") and g.now.flat),
+    ("c", "Press C again to switch back", "Any bill or card works, front or back",
+     lambda g: g.now.side and (g.now.side == "card") != (g.first == "card") and g.now.flat),
     ("m", "Press M, then move the phone around", "It takes 8 photos by itself and compares four methods",
      lambda g: g.photos_done),
 ]
@@ -46,6 +46,7 @@ class Guide:
     def begin(self, step):
         self.step, self.done, self.travel, self.last = step, None, 0, None
         self.photos_done = self.moved = False
+        self.first = None  # the ruler at the start of the step
 
     def toggle(self):
         self.begin(0 if self.step is None else None)
@@ -61,6 +62,7 @@ class Guide:
         if self.step is None or self.step == len(STEPS):
             return
         self.moved |= now.moving
+        self.first = self.first or now.side
         if now.eye is not None:
             if self.last is not None and np.linalg.norm(now.eye - self.last) > 5:
                 self.travel += min(40, np.linalg.norm(now.eye - self.last))
@@ -101,7 +103,7 @@ class Capture:
         self.sharpest = max(sharp, self.sharpest * .98)  # compare with the last second or so
         far = min((np.linalg.norm(eye - place) for place in self.places), default=np.inf)
         if far > .13 * np.linalg.norm(t) and sharp > .8 * self.sharpest:
-            cv.imwrite(str(self.folder / f"{len(self.places):02}.png"), raw)
+            cv.imwrite(str(self.folder / f"{len(self.places):02}.jpg"), raw)
             self.places.append(eye)
         return len(self.places) >= self.COUNT
 

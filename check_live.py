@@ -420,7 +420,7 @@ def test_random_keys_and_mouse():
         folder.rmdir()
 
 
-def test_guided_demo():
+def test_guided_demo(card=False):
     """Do what DEMO.md says, step by step, and see every step being ticked off."""
     script = re.findall(r"^\| (\d+) \| (.+?) \|", Path("DEMO.md").read_text(), re.M)
     assert len(script) == len(guide.STEPS), "DEMO.md and guide.py have different steps"
@@ -431,9 +431,11 @@ def test_guided_demo():
         assert title.startswith(words) or words.startswith(title.split(" for ")[0].split(",")[0]) or key, (do, title)
     live, screen = Live(), Screen()
     live.camera = "drawn"
+    if card:
+        live.switch()
     show = guide.Guide(screen)
     show.toggle()
-    what, sway, spot = dict(card=(-60, -95, 10)), 0, 0
+    sway = spot = 0
     for i, (key, title, _, _) in enumerate(guide.STEPS):
         assert show.step == i
         for frame in range(400):
@@ -453,7 +455,7 @@ def test_guided_demo():
                 for event, x in ((cv.EVENT_LBUTTONDOWN, 300), (cv.EVENT_MOUSEMOVE, 340), (cv.EVENT_LBUTTONUP, 340)):
                     screen.mouse(event, x, 300, 0)
             eye = phone(40 + 8 * np.sin(sway/40), 35 * np.sin(sway/45), 420, 30 * np.sin(sway/30))
-            now = feed(live, scene(eye, (spot, -spot / 2, 0, 0, 0), **what))
+            now = feed(live, scene(eye, (0, 0, 0, 0, 0) if card else (spot, -spot / 2, 0, 0, 0), card=(-60 - spot * card, -95, 10)))
             show.watch(now)
             screen.draw(now, now.note or show.note())
             if live.album:
@@ -467,6 +469,33 @@ def test_guided_demo():
                 break
         assert show.step == i + 1, f"step {i + 1} was never ticked off: {title}"
         print(f"  step {i + 1} done after {frame / 30:.1f} s: {title}")
+
+
+def test_guided_demo_with_the_card():
+    test_guided_demo(card=True)
+
+
+def test_vggt_from_colab():
+    """Clicking VGGT must open Colab, then load the file as soon as it is in Downloads."""
+    import tempfile
+    import compare
+    opened, photo = [], scene(phone(0))
+    compare.webbrowser.open, compare.subprocess.run = opened.append, opened.append
+    with tempfile.TemporaryDirectory() as folder:
+        compare.DOWNLOADS = Path(folder)
+        view = compare.View([photo])
+        view.start([photo], find(photo))
+        view.path, view.name = Path(folder) / "photos.npz", "00.jpg"
+        row = list(compare.METHODS).index("VGGT")
+        view.mouse(cv.EVENT_LBUTTONDOWN, compare.PANEL[0] + 60, view.top + compare.ROW * row + 5, 0)
+        assert opened[0] == compare.COLAB
+        view.asked -= 5
+        view.fetch()
+        assert "VGGT" not in view.clouds
+        np.savez(Path(folder) / "vggt (1).npz", names=["00.jpg"], depth=np.full((1, 392, 518), 2.), K=np.float32([[[620, 0, 259], [0, 620, 196], [0, 0, 1]]]))
+        view.fetch()
+        assert "VGGT" in view.clouds and view.path.exists(), view.found["VGGT"]
+    print("  opened Colab, then showed the downloaded result")
 
 
 if __name__ == "__main__":
