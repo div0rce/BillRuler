@@ -1,0 +1,52 @@
+
+## ../arena/baseline.py ORIGINAL truth
+scene              lost  wrong>10px  jumps>5px  maxjump  err_med  err_max  wobble  ms
+hard still           0     0/ 80      0        0.2      5.3     5.7    0.14    63
+hard dark            0     0/ 40      0        0.2      5.4     6.4    0.24    56
+hard moving          0     0/ 60      0        3.0      5.3     8.6    1.76    36
+hard hand            0     2/ 60      1       10.0      5.3    11.1    2.76    47
+hard restarts        0     3/ 25      6       25.6      5.6    27.4    7.65   153
+earlier still        0     0/ 80      0        0.1      8.1     8.3    0.07    47
+earlier dark         0     0/ 40      0        0.1      8.0     8.2    0.06    57
+earlier moving       0     9/ 60      0        3.2      8.2    11.6    1.69    41
+earlier hand         0     0/ 60      3       10.1      8.1     8.6    2.27    53
+earlier restarts     0     3/ 25      6       22.5      8.1    28.2    7.19   139
+
+## ../arena/baseline.py CORRECTED truth (ms column is a replay, ignore)
+scene              lost  wrong>10px  jumps>5px  maxjump  err_med  err_max  wobble  ms
+hard still           0     0/ 80      0        0.2      7.8     7.9    0.14     0
+hard dark            0     0/ 40      0        0.2      7.9     7.9    0.24     0
+hard moving          0     1/ 60      0        3.0      7.9    10.1    1.71     0
+hard hand            0     0/ 60      1       10.0      7.8     8.7    2.76     0
+hard restarts        0     3/ 25      6       25.6      7.9    24.8    7.65     0
+earlier still        0     0/ 80      0        0.1      7.5     7.6    0.07     0
+earlier dark         0     0/ 40      0        0.1      7.6     7.6    0.06     0
+earlier moving       0     1/ 60      0        3.3      7.6    10.0    1.67     0
+earlier hand         0     0/ 60      3       10.1      7.5     9.7    2.27     0
+earlier restarts     0     3/ 25      6       22.5      7.6    22.4    7.19     0
+
+## edge_tracker.py ORIGINAL truth
+scene              lost  wrong>10px  jumps>5px  maxjump  err_med  err_max  wobble  ms
+hard still           0     0/ 80      0        1.2      6.4     6.7    0.32    49
+hard dark            0     0/ 40      0        0.2      5.8     6.3    0.56    49
+hard moving          0     0/ 60      0        3.0      6.1     9.1    1.80    43
+hard hand            0     4/ 60      1       10.2      6.6    12.7    2.81    37
+hard restarts        0     3/ 25      6       26.9      6.3    27.4    7.98   116
+earlier still        0     0/ 80      0        0.2      7.6     7.9    0.78    35
+earlier dark         0     0/ 40      0        3.3      7.4     8.0    1.41    47
+earlier moving       0     9/ 60      0        3.3      7.9    11.3    1.94    36
+earlier hand         0     1/ 60      3        9.9      7.5    12.3    2.28    29
+earlier restarts     0     3/ 25     12       25.4      7.6    28.2    7.83   118
+
+## edge_tracker.py CORRECTED truth (ms column is a replay, ignore)
+scene              lost  wrong>10px  jumps>5px  maxjump  err_med  err_max  wobble  ms
+hard still           0     0/ 80      0        1.2      5.0     5.2    0.32     0
+hard dark            0     0/ 40      0        0.2      4.8     5.0    0.56     0
+hard moving          0     0/ 60      0        3.0      5.2     6.3    1.76     0
+hard hand            0     2/ 60      1       10.2      5.3    10.8    2.81     0
+hard restarts        0     3/ 25      6       26.9      4.9    25.6    7.98     0
+earlier still        0     0/ 80      0        0.2      2.0     4.2    0.78     0
+earlier dark         0     0/ 40      0        3.3      3.2     7.0    1.41     0
+earlier moving       0     0/ 60      0        3.3      2.9     5.2    1.92     0
+earlier hand         0     0/ 60      3        9.9      2.5     9.4    2.28     0
+earlier restarts     0     3/ 25     12       25.4      3.3    23.3    7.83     0
