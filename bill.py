@@ -368,6 +368,7 @@ def run(path):
         if camera and saved_change(started):
             print("Code changed, reloading", flush=True)
             camera.release()
+            finder.wait()
             os.execv(sys.executable, [sys.executable, *sys.argv])
         # 4. Keys.
         key = cv.waitKey(1 if camera and not frozen else 15)
@@ -394,6 +395,7 @@ def run(path):
                 print("No clear bill in this frame", flush=True)
     if camera:
         camera.release()
+        finder.wait()
     cv.destroyAllWindows()
 
 

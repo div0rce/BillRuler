@@ -139,3 +139,8 @@ class Search:
         self.thread = None
         if self.found:
             return align(photo, carry(self.photo, photo, self.found[1]), 2)
+
+    def wait(self):
+        """Let a running search end. Quitting in the middle of one prints errors."""
+        if self.thread:
+            self.thread.join()
