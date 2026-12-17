@@ -201,4 +201,5 @@ def stabilize(previous, current):
     if shift >= 8:
         return current
     corners = previous[1] + max(.2, shift / 12) * (corners - previous[1])
-    return cv.getPerspectiveTransform(corners, bill_plane), corners, *current[2:]
+    plane = cv.perspectiveTransform(current[1][None], current[0])[0]  # the real corners, in inches
+    return cv.getPerspectiveTransform(corners, plane), corners, *current[2:]

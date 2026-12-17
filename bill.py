@@ -6,18 +6,22 @@ import time
 from pathlib import Path
 import cv2 as cv
 import numpy as np
+from card import card_plane, find_card, follow_card
 from edges import PaperCorners
 from finder import Search, detect
 from recover import learn, recheck
 from tracker import Shape, align, bill_plane, carry, extract, ref, size, stabilize
+
+names = {"dollar": "$1 bill", "dollar_back": "$1 bill (back)", "hundred": "$100 bill", "hundred_back": "$100 bill (back)", "card": "Card"}
 
 
 def measure(detection, clicks):
     """Two pixel clicks -> inches with tilt corrected, and inches from a single scale."""
     inverse, corners = detection[:2]
     a, b = cv.perspectiveTransform(np.float32([clicks]), inverse)[0]
+    top = cv.norm(np.subtract(*cv.perspectiveTransform(corners[None,:2], inverse)[0]))  # its length in inches
     # Baseline: assume every pixel is worth the same as along the bill's top edge.
-    baseline = cv.norm(np.subtract(*clicks).astype(float)) * size[0] / cv.norm(corners[1] - corners[0])
+    baseline = cv.norm(np.subtract(*clicks).astype(float)) * top / cv.norm(corners[1] - corners[0])
     return cv.norm(a - b), baseline
 
 
@@ -168,7 +172,7 @@ def render(photo, result, top, clicks, boxes, outline=bill_plane):
     """Draw the bill, boxes and line. Returns the picture and the status text."""
     if not result or (top is not None and result[2] < .32):
         view = photo.copy() if top is None else np.zeros_like(photo)
-        return view, "Show the full front of a flat $1 bill"
+        return view, "Lay a $1 bill, a $100 bill or a bank card flat in view"
     H, bill, support = result[:3]
     h, w = photo.shape[:2]
     if top is not None:
@@ -190,7 +194,7 @@ def render(photo, result, top, clicks, boxes, outline=bill_plane):
         return view, "Weak match - move closer or reduce glare"
     for box, length, width in boxes:
         draw(box, (0,235,255), f"{length:.2f} x {width:.2f} in")
-    label = "Bill found   Click two points on the same plane"
+    label = f"{names[result[3]]} found   Click two points on the same plane" if len(result) > 3 else "Bill found"
     if clicks:
         draw(clicks, (0,110,255), "")
         if len(clicks) == 2:
@@ -271,7 +275,7 @@ def run(path):
         raw = cv.imread(path)
         if raw is None:
             sys.exit("Cannot read photo")
-    title = "BillRuler | Space: pause/resume   B: overhead   A: auto boxes   3: compare in 3D   V: save photo   R: reset   Q: quit"
+    title = "BillRuler | Space: pause/resume   B: overhead   A: auto boxes   C: bill/card   3: compare in 3D   V: save photo   R: reset   Q: quit"
     clicks = []
     top = None
     anchor = None
@@ -300,6 +304,7 @@ def run(path):
     where = side = None  # unsmoothed corners in the last frame, carried along even if one frame is bad
     shape = Shape()
     edges = bill_plane
+    want = "any"  # which ruler to look for: any, bill or card
     checked = 0
     started = time.time()
     while True:
@@ -315,13 +320,20 @@ def run(path):
             found = None
             if camera is None:
                 found = detect(photo)
+                if found is None and (card := find_card(photo)):
+                    found = *card, 1, "card"
+            elif where is not None and side == "card":
+                card = follow_card(photo, where)
+                found = card and (*card, 1, "card")
             elif where is not None:
                 # Follow the bill from the last frame.
                 where = carry(before, photo, where, side)
                 if where is not None:
                     found = align(photo, where, 2, side)
             good = bool(found and found[2] >= .32)
-            if camera:
+            if camera and not good and want != "bill" and misses >= 10 and (card := find_card(photo)):
+                found, good = (*card, 1, "card"), True
+            if camera and not (good and found[3] == "card"):
                 # Search in the background when lost. Double-check while moving and every 2 seconds.
                 # If the two disagree, believe the search, unless a corner is covered and it had to guess.
                 fresh = finder.result(photo)
@@ -329,18 +341,23 @@ def run(path):
                     found, good = fresh, True
                     shape = Shape()
                 moving = good and result and np.abs(found[1] - result[1]).max() > 4
-                if not good or moving or time.time() - checked > 2:
+                if want != "card" and (not good or moving or time.time() - checked > 2):
                     finder.start(photo, found if good else None)
                     checked = time.time()
                 if good:
                     found = shape.hold(found)
-                    where, side = found[1], found[3]
+            if good:
+                where, side = found[1], found[3]
             misses = 0 if good else misses + 1
             # One bad frame must not move the outline. Wait for 10 before giving up.
             if good or misses > 10:
                 result = stabilize(result, found)
-            if good and camera and shape.whole:
-                edges = paper.update(photo, result)
+            if result:
+                # Draw the paper's own edge for a bill. A card's corners are already exact.
+                if result[3] == "card":
+                    edges = card_plane
+                elif good and camera and shape.whole:
+                    edges = paper.update(photo, result)
             if clicks and saved is None:
                 saved = before, old, boxes
             # 2. Carry the boxes and the clicked line over from the last frame.
@@ -393,6 +410,13 @@ def run(path):
             frozen = not frozen
         if key == ord("a"):
             automatic = not automatic
+        if key == ord("c") and camera:
+            # Switch between measuring with the bill and with the card.
+            want = "card" if side != "card" else "bill"
+            where = side = result = None
+            misses = 10
+            clicks.clear()
+            anchor = memory = saved = lost = None
         if key == ord("b"):
             top = overhead(photo, result[0]) if top is None and result and result[2] >= .32 else None
         if key == ord("r"):

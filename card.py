@@ -32,6 +32,19 @@ def find_card(photo):
     return best
 
 
+def follow_card(photo, last):
+    """The card in the next frame, given its corners in the last one. Same result as find_card()."""
+    h, w = photo.shape[:2]
+    corners = sharpen(cv.GaussianBlur(cv.cvtColor(photo, cv.COLOR_BGR2GRAY), (5, 5), 0), last)
+    if corners is not None and cv.isContourConvex(corners) and check_shape(corners, w, h):
+        return cv.getPerspectiveTransform(corners, card_plane), corners
+    found = find_card(photo)
+    if found:
+        # A card looks the same upside down, so keep the corner order closest to before.
+        corners = min(found[1], np.roll(found[1], 2, axis=0), key=lambda c: np.abs(c - last).sum())
+        return cv.getPerspectiveTransform(corners, card_plane), corners
+
+
 def sharpen(gray, rough):
     """Rough corners -> exact ones. Cards have round corners, so fit a line to the straight
     part of each side and cross the lines."""
