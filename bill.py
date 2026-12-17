@@ -220,9 +220,15 @@ class Camera:
 
     def __init__(self, *source):
         self.source, self.frame, self.fresh, self.running = source, None, threading.Event(), True
-        self.video = cv.VideoCapture(*source)  # macOS wants the first open on the main thread
+        self.open()  # macOS wants the first open on the main thread
         self.thread = threading.Thread(target=self.loop, daemon=True)
         self.thread.start()
+
+    def open(self):
+        self.video = cv.VideoCapture(*self.source)
+        # Ask for the full 4:3 picture. The usual 16:9 video cuts off the top and bottom.
+        self.video.set(cv.CAP_PROP_FRAME_WIDTH, 1920)
+        self.video.set(cv.CAP_PROP_FRAME_HEIGHT, 1440)
 
     def loop(self):
         while self.running:
@@ -234,7 +240,7 @@ class Camera:
                 # The phone dropped out. Keep trying to open it again.
                 self.video.release()
                 time.sleep(1)
-                self.video = cv.VideoCapture(*self.source)
+                self.open()
         self.video.release()
 
     def read(self):
