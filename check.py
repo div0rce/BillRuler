@@ -111,14 +111,21 @@ line = reacquire(boxes, returned, clicks)
 assert np.allclose(np.array(line)-clicks, [-1.7,0], atol=.03)
 assert not reacquire(boxes, returned*2, clicks)
 
-from bill import body, attach, transfer
-def colored_body(x):
-    frame = np.zeros_like(before)
-    cv.rectangle(frame,(x,130),(x+45,265),(195,248,125),-1)
-    return body(frame, (np.eye(3),))
-anchor = attach(colored_body(100), [np.float32([122,80]), np.float32([122,278])])
-assert anchor is not None
-for _ in range(50):
-    assert not transfer(anchor,None)
-assert not transfer(anchor,colored_body(100)*.5)
-assert np.allclose(transfer(anchor,colored_body(350)), [[372,80],[372,278]])
+from bill import extract, remember, relocate
+for color, shape in [((100,100,100),'circle'), ((10,40,150),'triangle'), ((150,90,0),'square')]:
+    image = np.full((300,500,3),220,np.uint8)
+    if shape == 'circle':
+        cv.circle(image,(140,150),88,color,-1)
+    elif shape == 'triangle':
+        cv.fillConvexPoly(image,np.int32([[140,30],[20,240],[260,240]]),color)
+    else:
+        cv.rectangle(image,(50,60),(230,240),color,-1)
+    cv.putText(image,'472', (93,163),0,1.4,(255,255,255),3)
+    ends = np.float32([[75,150],[205,150]])
+    memory = remember(extract(image), np.eye(3), ends, image.shape)
+    assert memory is not None
+    rotation = cv.getRotationMatrix2D((140,150),15,1)
+    rotation[0,2]+=180
+    moved = cv.warpAffine(image,rotation,(500,300))
+    found = relocate(memory,extract(moved),np.eye(3))
+    assert len(found)==2 and np.allclose(found,cv.transform(ends[None],rotation)[0],atol=3), (shape,found)

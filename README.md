@@ -1,13 +1,13 @@
 # BillRuler
 
 Open Webcam.command to use the first camera named iPhone on this Mac.
-No checkerboard required. Place the bill face up beside a separate flat rectangle
-on a plain contrasting surface. Green outlines the bill. Press A to toggle yellow automatic boxes (off by default live). They show estimated
+No checkerboard required. Place the bill face up beside a separate flat object
+on a plain contrasting surface. Green outlines the bill. Press A to toggle yellow automatic boxes (off by default live). For rectangles these show estimated
 dimensions in inches. Verify the outlines before trusting the numbers.
 
 Space pauses or resumes. Click two points in the camera view. B toggles the overhead
 view. R clears the line. Q exits. Slide the object on the same plane as the bill. The line follows visible rectangle
-corners or distinct features near your clicks. Gray shows the last position for up to 1.5 seconds while tracking recovers. If the line clears, click again.
+corners or distinct features near your clicks. Gray shows the last position while tracking recovers. Press R to clear.
 Weak feature coverage suppresses
 readings. Shadows, raised objects, clipped edges and glare can cause errors.
 
@@ -42,7 +42,6 @@ Points still need to lie on the bill plane.
 Press B with a clear bill to lock overhead framing. Press B again to return to
 the camera. Moving outside the original frame can leave black borders.
 
-A blue outline marks one elongated colored body against a neutral background.
-Click both ends, including tips beyond the outline. Gray means the last position
-is held until a similar body returns or you press R. Check identity after a gap.
-The line preserves the initial length. Raised objects introduce perspective error.
+Two clicks select a line. BillRuler remembers visible features near the line
+to find it again after a gap. Blank or repetitive surfaces may lose tracking.
+Check the endpoints after recovery. Press Space to select points on a still frame.
