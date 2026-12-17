@@ -4,6 +4,7 @@ import cv2 as cv
 import numpy as np
 
 size = np.float32([6.14, 2.61])
+bill_plane = np.float32([[0,0],[1,0],[1,1],[0,1]]) * size
 ref = cv.imread(str(Path(__file__).with_name("dollar.jpg")), 0)
 sift = cv.SIFT_create(nfeatures=2000)
 keys, features = sift.detectAndCompute(cv.resize(ref, (800, 340)), None)
@@ -23,7 +24,7 @@ def detect(photo):
     H, mask = cv.findHomography(world, pixels, cv.RANSAC, 4)
     if H is None or mask.sum() < 8:
         return
-    corners = cv.perspectiveTransform(np.float32([[[0, 0], [1, 0], [1, 1], [0, 1]]]) * size, H)[0]
+    corners = cv.perspectiveTransform(bill_plane[None], H)[0]
     if cv.isContourConvex(corners):
         support = cv.contourArea(cv.convexHull(world[mask.ravel() > 0].astype("f"))) / size.prod()
         if support >= .12 and cv.contourArea(corners) > 3500:
@@ -57,7 +58,34 @@ def objects(photo, result):
             yield cv.boxPoints(rect), long, short
 
 
-def render(photo, result, top, clicks):
+def stabilize(previous, current):
+    if not previous or not current or min(previous[2], current[2]) < .32:
+        return current
+    corners = current[1]
+    shift = np.linalg.norm(corners - previous[1], axis=1).max()
+    if shift >= 12:
+        return current
+    corners = previous[1] + max(.18, shift / 12) * (corners - previous[1])
+    return cv.getPerspectiveTransform(corners, bill_plane), corners, current[2]
+
+
+def smooth_boxes(previous, current):
+    remaining = list(previous)
+    for box, length, width in current:
+        for i, (old, a, b) in enumerate(remaining):
+            # minAreaRect can change which corner comes first.
+            start = np.linalg.norm(box - old[0], axis=1).argmin()
+            aligned = np.roll(box, -start, axis=0)
+            if np.linalg.norm(aligned - old, axis=1).max() < .18:
+                remaining.pop(i)
+                box = old + .22 * (aligned - old)
+                length = a + .22 * (length - a)
+                width = b + .22 * (width - b)
+                break
+        yield box, length, width
+
+
+def render(photo, result, top, clicks, boxes):
     if not result:
         return photo.copy(), "Show the full front of a flat $1 bill"
     H, bill, support = result
@@ -80,10 +108,10 @@ def render(photo, result, top, clicks):
             pos = tuple(pts.mean(0).astype(int))
             cv.putText(view, text, pos, 0, .52, (0,0,0), 4, cv.LINE_AA)
             cv.putText(view, text, pos, 0, .52, color, 1, cv.LINE_AA)
-    draw([[0,0],[6.14,0],size,[0,2.61]], (60,230,70), "")
+    draw(bill_plane, (60,230,70), "")
     if support < .32:
         return view, "Weak match - move closer or reduce glare"
-    for box, length, width in objects(photo, result):
+    for box, length, width in boxes:
         draw(box, (0,235,255), f"{length:.2f} x {width:.2f} in")
     label = "Bill found   Click two points on the same plane"
     if clicks:
@@ -120,7 +148,8 @@ def run(path):
             clicks.append(cv.perspectiveTransform(np.float32([[[x,y]]]), result[0])[0,0])
     cv.namedWindow(title, cv.WINDOW_AUTOSIZE)
     cv.setMouseCallback(title, click)
-    photo = None
+    photo = result = None
+    boxes = []
     while True:
         if photo is None or (camera and not frozen):
             if camera:
@@ -129,14 +158,18 @@ def run(path):
                     sys.exit("No camera frames received")
             scale = min(1, 800 / max(raw.shape[:2]))
             photo = cv.resize(raw, (0,0), fx=scale, fy=scale)
-            result = detect(photo)
-        view, label = render(photo, result, top, clicks)
+            result = stabilize(result, detect(photo))
+            if result and result[2] >= .32:
+                boxes = list(smooth_boxes(boxes, objects(photo, result)))
+            else:
+                boxes = []
+        view, label = render(photo, result, top, clicks, boxes)
         if top:
             label = "B: return to click   " + label
         view = cv.copyMakeBorder(view,0,38,0,0,cv.BORDER_CONSTANT)
         cv.putText(view,label,(8,len(view)-12),0,min(.55,view.shape[1]/750),(255,255,255),1,cv.LINE_AA)
         cv.imshow(title, view)
-        key = cv.waitKey(15)
+        key = cv.waitKey(1 if camera and not frozen else 15)
         if key in (27, ord("q")) or cv.getWindowProperty(title, cv.WND_PROP_VISIBLE) < 1:
             break
         if key == 32:

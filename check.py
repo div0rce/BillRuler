@@ -42,4 +42,24 @@ for angle in (0, 25, 45):
     box, length, width = next(objects(photo,result))
     print(angle, length, width)
     assert np.allclose([length,width],[3.4,2.1],rtol=.05)
-    assert render(photo,result,True,list(box[:2]))[0].shape == photo.shape
+    assert render(photo,result,True,list(box[:2]), [(box,length,width)])[0].shape == photo.shape
+
+from bill import stabilize, smooth_boxes, bill_plane
+tracked = result
+positions = []
+for dx in [2, -2] * 10:
+    corners = result[1] + dx
+    sample = cv.getPerspectiveTransform(corners, bill_plane), corners, .6
+    tracked = stabilize(tracked, sample)
+    positions.append(tracked[1][0,0])
+    assert np.allclose(cv.perspectiveTransform(tracked[1][None], tracked[0])[0], bill_plane, atol=.001)
+print("Corner jitter (pixels):", 2, "->", np.std(positions))
+assert np.std(positions) < .6
+jump = (result[0], result[1]+30, .6)
+assert stabilize(tracked, jump) is jump
+assert stabilize(tracked, None) is None
+old = [(box, length, width)]
+new = [(np.roll(box, 2, axis=0)+.04, length+.04, width)]
+stable = next(smooth_boxes(old, new))
+assert np.max(abs(stable[0]-box)) < .01 and 0 < stable[1]-length < .01
+assert not list(smooth_boxes(old, []))
