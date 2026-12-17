@@ -28,11 +28,11 @@ def extract(photo):
     return sift.detectAndCompute(cv.cvtColor(photo, cv.COLOR_BGR2GRAY), None)
 
 
-def detect(photo, frame=None):
+def detect(photo, frame=None, strict=False):
     """Photo -> (pixel-to-inch homography, bill corners in pixels, support), or None.
 
     SIFT finds the bill anywhere in the photo but only roughly, then align() makes
-    it precise. Use locate() for video.
+    it precise. strict gives up if align() can't confirm it. Use locate() for video.
     """
     points, desc = frame or extract(photo)
     if len(points) < 8:
@@ -53,15 +53,16 @@ def detect(photo, frame=None):
     if cv.isContourConvex(corners):
         support = cv.contourArea(cv.convexHull(world[mask.ravel() > 0].astype("f"))) / size.prod()
         if support >= .12 and cv.contourArea(corners) > 3500:
-            return align(photo, corners, 4) or (np.linalg.inv(H), corners, support)
+            return align(photo, corners, 4) or (None if strict else (np.linalg.inv(H), corners, support))
 
 
 def align(photo, corners, passes):
     """Lock on to the bill from a nearby guess of its corners. None if it isn't there.
 
     A bill with a crease is not one flat sheet, so a single homography settles on one
-    half and guesses the other, differently every frame. Here each end gets its own
-    fit. All four corners touch the desk, so together they give the desk plane.
+    half and guesses the other, differently every frame. Here each corner gets its own
+    fit from the print closest to it. The corners rest on the desk, so together they
+    give the desk plane.
     """
     gray = cv.cvtColor(photo, cv.COLOR_BGR2GRAY)
     for _ in range(passes):
@@ -76,20 +77,19 @@ def align(photo, corners, passes):
         if good.sum() < 40:
             return
         before, after = spots[good][:,0], moved[good][:,0]
-        # Fit all spots first, then let each end correct it. A crease bends the bill,
-        # but on either side of it the paper is nearly flat.
+        # Fit the whole bill first, then let each corner correct it.
         whole, _ = soft_affine(before, after, np.ones(len(before)))
-        corners = flat_frame @ whole[:2] + whole[2]
+        guess = flat_frame @ whole[:2] + whole[2]
+        corners = guess.copy()
         used = np.zeros(len(before), bool)
-        for ids, middle in (([0,3], .25), ([1,2], .75)):
-            # Weights fade across the bill, so no spot switches sides suddenly.
-            near = np.exp(-((before[:,0] / FLAT[0] - middle) / .22) ** 2)
-            if near.sum() < 15:
-                used |= (near > .5) & (np.linalg.norm(before @ whole[:2] + whole[2] - after, axis=1) < 3)
-                continue  # this end is covered, so keep the whole-bill fit
-            end, miss = soft_affine(before, after, near)
-            corners[ids] = flat_frame[ids] @ end[:2] + end[2]
-            used |= (near > .5) & (miss < 3)
+        for i, corner in enumerate(flat_frame):
+            offset = np.abs(before - corner) / FLAT
+            near = np.exp(-((offset / (.35, .64)) ** 2).sum(1))
+            # The whole-bill guess joins as four faint spots. It only matters when the
+            # print around this corner is covered.
+            fit, miss = soft_affine(np.r_[before, flat_frame], np.r_[after, guess], np.r_[near, np.full(4, .3)])
+            corners[i] = corner @ fit[:2] + fit[2]
+            used |= (offset < .5).all(1) & (miss[:-4] < 3)
         corners = cv.perspectiveTransform(np.float32(corners)[None], M)[0]
     if used.sum() < max(40, .5 * len(used)):
         return  # spots disagree, so this is not a bill
@@ -113,10 +113,10 @@ def soft_affine(before, after, trust):
     return fit, miss
 
 
-def locate(photo, previous):
+def locate(photo, previous, frame=None):
     """detect() for video: follow the bill from the last frame, search only if lost."""
     found = align(photo, previous[1], 2) if previous else None
-    return found if found and found[2] >= .32 else detect(photo)
+    return found if found and found[2] >= .32 else detect(photo, frame, strict=True)
 
 
 def measure(detection, clicks):
@@ -355,6 +355,7 @@ def run(path):
     cv.setMouseCallback(title, click)
     photo = result = None
     boxes = []
+    misses = 10  # nothing to hold on to yet
     while True:
         # 1. Get a frame and find the bill in it.
         if photo is None or (camera and not frozen):
@@ -366,7 +367,11 @@ def run(path):
             before, old = photo, result
             photo = cv.resize(raw, (0,0), fx=scale, fy=scale, interpolation=cv.INTER_AREA if camera else cv.INTER_LINEAR)
             frame = extract(photo)
-            result = stabilize(result, detect(photo, frame))
+            found = locate(photo, result, frame)
+            misses = 0 if found and found[2] >= .32 else misses + 1
+            # One bad frame must not move the outline. Wait for 10 before giving up.
+            if not misses or misses > 10:
+                result = stabilize(result, found)
             if clicks and saved is None:
                 saved = before, old, boxes
             # 2. Carry the boxes and the clicked line over from the last frame.
