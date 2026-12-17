@@ -32,13 +32,14 @@ DESK = 700, 560  # mm
 
 
 class Block:
-    """Stands in for Depth Anything 3: everything below pixel row 420 is a flat block, 60 mm high."""
+    """Stands in for Depth Anything 3: everything below pixel row 420 is a flat block."""
+    high = 60.
 
     def align(self, H, ruler):
         return self
 
     def mm(self, pixels):
-        return np.c_[pixels, np.where(pixels[:, 1] > 420, 60., 0)]
+        return np.c_[pixels, np.where(pixels[:, 1] > 420, self.high, 0)]
 
 
 class Clock:
@@ -287,6 +288,7 @@ def test_bill_first_seen_in_a_hand():
 
 def test_3d_view_is_3d():
     """The 3D view must show real heights, and must match the photo when seen from the phone."""
+    Block.high = 60.
     live, size = start(), (W, H)
     now = live.now
     shape = relief.build(now.photo, now.result, 0)
@@ -309,6 +311,7 @@ def test_3d_view_is_3d():
 
 def test_click_an_object():
     """One click must give the size of a whole object, and nothing on the bare table."""
+    Block.high = 0.
     live = start()
     live.use("object")
     live.click(cv.perspectiveTransform(see(phone(), [[0, 75, 0]])[None], live.now.result[0])[0, 0])
@@ -331,6 +334,7 @@ def stroke(live, eye, points):
 
 def test_paint_an_object():
     """A sloppy stroke over the bar must select the bar."""
+    Block.high = 0.
     live = start()
     live.use("paint")
     stroke(live, phone(), [(-30, 72), (0, 79), (30, 73)])

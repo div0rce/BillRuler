@@ -53,7 +53,43 @@ def solid(photo, mask, result):
     # Turn the rectangle upright and leave out the last 1% on each side.
     M = cv.getRotationMatrix2D((0, 0), turn, 1)[:, :2]
     low, top = np.percentile(points[:, :2] @ M.T, [1, 99], axis=0)
-    return ((low + top) / 2 @ M, top - low, turn), height
+    return fit_box(mask, result, [*(low + top) / 2 @ M, *(top - low), turn, height])
+
+
+def fit_box(mask, result, guess):
+    """Nudge a box until its outline in the photo matches the object's. The network gives the first guess.
+
+    A box is six numbers: middle x and y, length, width, turn and height. Change them all a little at
+    random, keep the change if the overlap grows, and make the changes smaller and smaller.
+    """
+    R, t, K = pose(mask.shape, result[0])
+    hull = cv.convexHull(np.argwhere(mask)[:, ::-1].astype(np.int32))
+    goal = cv.fillConvexPoly(np.zeros_like(mask), hull, 1)
+
+    def overlap(box):
+        x, y, length, width, turn, height = box
+        if min(length, width, height) < 3:
+            return 0
+        floor = cv.boxPoints(((x, y), (length, width), turn))
+        corners = np.r_[np.c_[floor, np.zeros(4)], np.c_[floor, np.full(4, -height)]]
+        seen = (corners @ R.T + t) @ K.T
+        if seen[:, 2].min() < 1:
+            return 0
+        shape = cv.convexHull(np.int32(np.round(seen[:, :2] / seen[:, 2:] * 16)))  # in 1/16 pixel
+        drawn = cv.fillConvexPoly(np.zeros_like(mask), shape, 1, cv.LINE_8, 4)
+        both = cv.countNonZero(cv.bitwise_and(goal, drawn))
+        return both / (cv.countNonZero(goal) + cv.countNonZero(drawn) - both)
+
+    best, most = np.float64(guess), overlap(guess)
+    chance = np.random.default_rng(0)
+    for step in np.geomspace(15, .2, 2500):  # mm, and degrees for the turn
+        change = best + step * chance.normal(size=6)
+        score = overlap(change)
+        if score > most:
+            best, most = change, score
+    if most < .85:  # not shaped like a box, so keep the first guess
+        best = guess
+    return (tuple(best[:2]), tuple(best[2:4]), best[4]), best[5]
 
 
 def build(photo, result, version):
