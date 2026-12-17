@@ -73,10 +73,13 @@ class Table:
             self.places = cv.perspectiveTransform(spots, self.H)[:, 0]
         self.seeded = time.time()
 
-    def update(self, before, photo, bill, plane):
+    def home_pixels(self):
+        """Where the ruler would be in this frame if it did not move on the table."""
+        if self.H is not None and self.proven and not self.lifted:
+            return cv.perspectiveTransform(np.float32(self.home)[None], np.linalg.inv(self.H))[0]
+
+    def update(self, photo, bill, plane):
         """New frame and bill (or None) -> (matrix, home corners in pixels, support, side) or None."""
-        if before is not None:
-            self.track(before, photo)
         now = time.time()
         if bill:
             if self.H is None or bill[3:4] != self.side:

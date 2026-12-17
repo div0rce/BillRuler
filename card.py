@@ -23,8 +23,8 @@ def find_card(photo):
             rough = cv.approxPolyDP(hull, .04 * cv.arcLength(hull, True), True)[:,0].astype("f")
             if len(rough) != 4 or cv.contourArea(rough) < .88 * area:
                 continue
-            corners = sharpen(gray, rough)
-            if corners is None or (corners < 2).any() or (corners > (w-3, h-3)).any():
+            corners, seen = sharpen(gray, rough, 20)
+            if seen < 4 or (corners < 2).any() or (corners > (w-3, h-3)).any():
                 continue
             result, miss = check_shape(corners, w, h)
             if miss < least:
@@ -32,23 +32,44 @@ def find_card(photo):
     return best
 
 
-def follow_card(photo, last):
-    """The card in the next frame, given its corners in the last one. Same result as find_card()."""
-    h, w = photo.shape[:2]
-    corners = sharpen(cv.GaussianBlur(cv.cvtColor(photo, cv.COLOR_BGR2GRAY), (5, 5), 0), last)
-    if corners is not None and cv.isContourConvex(corners) and check_shape(corners, w, h)[1] < .1:
-        return cv.getPerspectiveTransform(corners, card_plane), corners
-    found = find_card(photo)
-    # A card cannot jump across the desk in one frame. Something else there only looks like one.
-    if found and np.linalg.norm(found[1].mean(0) - last.mean(0)) < 80:
-        # A card looks the same upside down, so keep the corner order closest to before.
-        corners = min(found[1], np.roll(found[1], 2, axis=0), key=lambda c: np.abs(c - last).sum())
-        return cv.getPerspectiveTransform(corners, card_plane), corners
+def follow_card(before, photo, last, home):
+    """The card in the next frame. Returns (result or None, corners to start from next time).
+
+    home is where the card would be if it still lies at the same place on the table. The other
+    guess is that it moved along with its own print. The guess that more real edges agree with
+    wins, and an edge under a hand is taken from the guess.
+    """
+    gray = cv.GaussianBlur(cv.cvtColor(photo, cv.COLOR_BGR2GRAY), (5, 5), 0)
+    best, most = None, -1
+    for guess in (home, slide(before, photo, last), last):
+        if guess is not None:
+            corners, seen = sharpen(gray, guess, 3)
+            if seen > most:
+                best, most = corners, seen
+    if most < 2 or not cv.isContourConvex(best) or check_shape(best, *photo.shape[1::-1])[1] > .2:
+        return None, home if home is not None else last
+    return (cv.getPerspectiveTransform(best, card_plane), best), best
 
 
-def sharpen(gray, rough):
-    """Rough corners -> exact ones. Cards have round corners, so fit a line to the straight
-    part of each side and cross the lines."""
+def slide(before, photo, corners):
+    """Move the corners along with the print on the card. None if there is too little of it."""
+    a, b = (cv.cvtColor(frame, cv.COLOR_BGR2GRAY) for frame in (before, photo))
+    inside = cv.fillConvexPoly(np.zeros_like(a), np.int32(corners), 255)
+    start = cv.goodFeaturesToTrack(a, 80, .01, 5, mask=inside)
+    if start is None or len(start) < 8:
+        return
+    end, ok, _ = cv.calcOpticalFlowPyrLK(a, b, start, None, winSize=(31, 31), maxLevel=4)
+    ok = ok.ravel() > 0
+    M, mask = cv.estimateAffine2D(start[ok], end[ok], ransacReprojThreshold=2) if ok.sum() >= 8 else (None, None)
+    if M is not None and mask.sum() >= 8:
+        return np.float32(cv.transform(corners[None], M)[0])
+
+
+def sharpen(gray, rough, near=7):
+    """Rough corners -> (exact ones, how many sides are really there). Cards have round corners,
+    so fit a line to the straight part of each side and cross the lines. A side that is not
+    there, or more than near pixels away, stays where the rough one was."""
+    seen = 0
     out = np.arange(-7, 7.1, .5)
     lines = []
     for a, b in zip(rough, np.roll(rough, -1, axis=0)):
@@ -64,11 +85,16 @@ def sharpen(gray, rough):
         vx, vy, x, y = cv.fitLine(edge, cv.DIST_HUBER, 0, .01, .01).ravel()
         off = np.abs((edge - (x, y)) @ (-vy, vx))
         if (off < 1.5).sum() < 26 or np.median(change[np.arange(40), peak]) < 12:
-            return  # not one clear straight edge
+            lines.append(np.cross([*a, 1], [*b, 1]))  # not one clear straight edge
+            continue
         vx, vy, x, y = cv.fitLine(edge[off < 1.5], cv.DIST_L2, 0, .01, .01).ravel()
+        if max(abs((end - (x, y)) @ (-vy, vx)) for end in (a, b)) > near:
+            lines.append(np.cross([*a, 1], [*b, 1]))
+            continue
+        seen += 1
         lines.append(np.cross([x, y, 1], [x + vx, y + vy, 1]))
     corners = np.array([np.cross(one, two) for one, two in zip(np.roll(lines, 1, axis=0), lines)])
-    return np.float32(corners[:,:2] / corners[:,2:])
+    return np.float32(corners[:,:2] / corners[:,2:]), seen
 
 
 def check_shape(corners, w, h):

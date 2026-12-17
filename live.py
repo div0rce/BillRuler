@@ -123,6 +123,8 @@ class Live:
             # The camera changed its picture size, so nothing from the last frame fits.
             self.forget()
             before = old = None
+        if before is not None:
+            self.table.track(before, photo)
         found = self.find_photo(photo) if self.camera is None and before is None else self.find_ruler(before, photo)
         # One bad frame must not move the outline. Wait for 10 before giving up.
         self.misses = 0 if found else self.misses + 1
@@ -135,7 +137,7 @@ class Live:
             elif self.shape.whole:
                 self.edges = self.paper.update(photo, self.bill)
         plane = card_plane if self.side == "card" else bill_plane
-        self.result = self.table.update(before, photo, self.bill if found else None, plane)
+        self.result = self.table.update(photo, self.bill if found else None, plane)
         self.move_line(before, photo, old)
         if self.capture and self.capture.look(raw, photo, self.result):
             self.album, self.capture = self.capture.folder, None
@@ -155,7 +157,7 @@ class Live:
         """Follow the ruler from the last frame, and search in the background when needed."""
         found = None
         if self.where is not None and self.side == "card":
-            card = follow_card(photo, self.where)
+            card, self.where = follow_card(before, photo, self.where, self.table.home_pixels())
             found = card and (*card, 1, "card")
         elif self.where is not None:
             self.where = carry(before, photo, self.where, self.side)

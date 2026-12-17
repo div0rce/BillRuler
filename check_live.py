@@ -94,6 +94,10 @@ BLUE = np.full((60, 240, 3), (190, 90, 30), np.uint8)  # a blue bar, 80 x 20 mm
 BAR = np.float32([[0, 0], [80, 0], [80, 20], [0, 20]])
 
 
+CARD_FACE = np.full((270, 428, 3), 215, np.uint8)
+cv.putText(CARD_FACE, "ECE 472", (90, 150), 0, 2, (60, 60, 60), 5, cv.LINE_AA)
+
+
 def scene(eye, bill=(0, 0, 0, 0, 0), side="hundred", bar=(0, 75, 0), card=None, light=1.):
     photo = np.full((H, W, 3), 90, np.uint8)
     w, h = DESK
@@ -101,7 +105,7 @@ def scene(eye, bill=(0, 0, 0, 0, 0), side="hundred", bar=(0, 75, 0), card=None, 
     if bar:
         photo = lay(photo, eye, BLUE, flat(BAR, *bar))
     if card:
-        photo = lay(photo, eye, np.full((270, 428, 3), 215, np.uint8), flat(card_plane, *card))
+        photo = lay(photo, eye, CARD_FACE, flat(card_plane, *card))
     if bill:
         photo = lay(photo, eye, prints[side], flat(bill_plane, *bill))
     return np.uint8(np.clip(photo * light + rng.normal(0, 3, photo.shape), 0, 255))
@@ -166,7 +170,7 @@ def test_fresh_starts():
     missed = 0
     for i in range(60):
         side = list(prints)[i % 4]
-        eye, bill = phone(rng.uniform(0, 50), rng.uniform(-30, 30), rng.uniform(330, 520)), (*rng.uniform(-40, 40, 2), rng.uniform(360), 0, 0)
+        eye, bill = phone(rng.uniform(0, 50), rng.uniform(-30, 30), rng.uniform(330, 520)), (*rng.uniform(-40, 40, 2), rng.uniform(0, 360), 0, 0)
         got = find(scene(eye, bill, side, None, light=rng.uniform(.5, 1.1)))
         if not got:
             missed += 1
@@ -253,18 +257,43 @@ def test_object_taken_and_put_back():
 
 def test_card():
     """The card must be found, stay still and measure right."""
-    live = start(card=(-120, 60, 10))
+    live = start(card=(-60, -95, 10))
     live.switch()
     for _ in range(40):
-        now = feed(live, scene(phone(), card=(-120, 60, 10)))
+        now = feed(live, scene(phone(), card=(-60, -95, 10)))
     assert now.side == "card"
     truth = see(phone(), flat(card_plane, -120, 60, 10))
     miss = min(np.abs(np.roll(outline(now), 2 * k, axis=0) - truth).max() for k in (0, 1))
     live.switch()
     for _ in range(40):
-        now = feed(live, scene(phone(), card=(-120, 60, 10)))
+        now = feed(live, scene(phone(), card=(-60, -95, 10)))
     print(f"  card corners off by {miss:.1f} px, and back to the {now.side}")
     assert miss < 3 and now.side == "hundred"
+
+
+def test_hand_moves_over_the_card():
+    """A textured hand that wanders over the card must not drag its outline along."""
+    card, live, worst = (0, 0, 10), Live(), 0
+    live.camera, live.want = "drawn", "card"
+    truth, hidden = see(phone(), flat(card_plane, *card)), 0
+    for _ in range(90):
+        feed(live, scene(phone(), None, card=card))
+    assert live.now.side == "card", "card not found"
+    skin = np.uint8(np.clip(np.float32([120, 150, 205]) + cv.resize(rng.uniform(-40, 40, (30, 30)).astype("f"), (260, 260))[:, :, None], 0, 255))
+    for i in range(150):
+        photo = scene(phone(), None, card=card)
+        x, y = np.int32(truth.mean(0) + [130 * np.cos(i/14), 90 * np.sin(i/9)])
+        shape = cv.ellipse(np.zeros((H, W), np.uint8), (int(x), int(y)), (62, 38), i, 0, 360, 255, -1)
+        shape[-1] = 0
+        hand = cv.warpAffine(skin, np.float32([[1, 0, x - 130], [0, 1, y - 130]]), (W, H))
+        photo[shape > 0] = hand[shape > 0]
+        now = feed(live, photo)
+        if now.outline is None:
+            hidden += 1
+            continue
+        worst = max(worst, min(np.abs(np.roll(outline(now), 2 * k, axis=0) - truth).max() for k in (0, 1)))
+    print(f"  worst corner {worst:.1f} px off, outline hidden in {hidden} of 150 frames")
+    assert worst < 6 and hidden == 0
 
 
 def test_camera_trouble():
@@ -296,13 +325,13 @@ def play(live, screen, key):
 def test_random_keys_and_mouse():
     """Mash everything for 400 frames. Nothing may crash."""
     random.seed(1)
-    live, screen, show = start(card=(-120, 60, 10)), Screen(), guide.Guide(Screen())
+    live, screen, show = start(card=(-60, -95, 10)), Screen(), guide.Guide(Screen())
     show.screen = screen
     show.toggle()
     captures = []
     for i in range(400):
         height = max(0, 60 * np.sin(i / 25))
-        now = feed(live, scene(phone(40, 10 * np.sin(i/20)), (0, 0, 0, height, 0) if i % 90 < 75 else None, card=(-120, 60, 10)))
+        now = feed(live, scene(phone(40, 10 * np.sin(i/20)), (0, 0, 0, height, 0) if i % 90 < 75 else None, card=(-60, -95, 10)))
         show.watch(now)
         screen.draw(now, now.note or show.note())
         if live.capture and live.capture.folder not in captures:
@@ -338,7 +367,7 @@ def test_guided_demo():
     live.camera = "drawn"
     show = guide.Guide(screen)
     show.toggle()
-    what, sway = dict(card=(-120, 60, 10)), 0
+    what, sway = dict(card=(-60, -95, 10)), 0
     for i, (key, title, _, _) in enumerate(guide.STEPS):
         assert show.step == i
         for frame in range(400):
@@ -381,8 +410,8 @@ if __name__ == "__main__":
             print(name[5:].replace("_", " "))
             try:
                 test()
-            except AssertionError as problem:
+            except Exception as problem:
                 failed += 1
-                print("  FAILED:", problem)
+                print("  FAILED:", repr(problem))
     print(f"{failed} FAILED" if failed else "All live checks passed")
     sys.exit(failed > 0)
