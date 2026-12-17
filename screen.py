@@ -3,16 +3,19 @@
 All three are the same table seen through a different 3x3 matrix (mm -> pixels).
 No depth is guessed. The 3D view only needs the ruler, so it runs live.
 """
+import time
+
 import cv2 as cv
 import numpy as np
 
+from table import FOCAL, pose
 from tracker import bill_plane
 
 FONT = cv.FontFace("sans")
 BACK = (8, 8, 8)
 GREEN, ORANGE, WHITE, GRAY = (110, 225, 90), (50, 140, 255), (245, 245, 245), (150, 150, 150)
 GAP, BAR = 6, 76  # pixels between the pictures, and the height of the bottom bar
-FOCAL = 1.2  # focal length of the phone in picture widths, measured from the card
+FLY, HINT = 1.8, 2.6  # seconds for the opening flight, and for the wiggle that shows you can turn it
 REACH = 330  # show the table this many mm around the ruler
 NAMES = {"dollar": "$1 bill", "dollar_back": "$1 bill (back)", "hundred": "$100 bill",
          "hundred_back": "$100 bill (back)", "card": "Card"}
@@ -20,7 +23,7 @@ VIEWS = {"camera": "Camera", "overhead": "Overhead", "table": "3D"}
 HELP = [("Click", "measure between two points"), ("Click a small view", "make it the big one"),
         ("Drag / scroll in 3D", "turn / zoom"), ("1  2  3", "camera, overhead, 3D"), ("S", "spin the 3D view"),
         ("C", "use the bill or the card"), ("R", "clear the line"), ("Space", "pause"),
-        ("A", "find boxes by itself"), ("V", "save a photo"), ("M", "compare with COLMAP, DA3 and VGGT"), ("Q", "quit")]
+        ("V", "save a photo"), ("M", "compare with COLMAP, DA3 and VGGT"), ("Q", "quit")]
 
 
 def write(image, text, at, color=WHITE, size=16, weight=400):
@@ -72,25 +75,36 @@ def overhead(frame, size):
 
 
 def orbit(frame, size, yaw, pitch, zoom):
-    """3x4 camera matrix K[R|t] of a pretend camera circling the table. z points into the table."""
+    """A pretend camera circling the table: its K, rotation and shift. z points into the table."""
     x, y, across, turn = frame
     R = cv.Rodrigues(np.array([-pitch, 0, 0]))[0] @ cv.Rodrigues(np.array([0, 0, yaw - turn]))[0]
     away = 2.5 * across
     focal = zoom * .95 * away * size[0] / across
     K = np.array([[focal, 0, size[0] / 2], [0, focal, size[1] * .56], [0, 0, 1]])
-    return K @ np.c_[R, R @ [-x, -y, 0] + [0, 0, away]]
+    return K, R, R @ [-x, -y, 0] + [0, 0, away]
+
+
+def fly(shape, H, end, size, part):
+    """A camera part of the way from the phone (0) to the orbit view (1)."""
+    R, t, K = pose(shape, H)
+    K = np.diag([size[0] / shape[1], size[1] / shape[0], 1]) @ K
+    K2, R2, t2 = end
+    part = part * part * (3 - 2 * part)  # start and stop gently
+    R = cv.Rodrigues(cv.Rodrigues(R2 @ R.T)[0] * part)[0] @ R
+    # Distance and zoom grow together, so the table keeps its size on the way.
+    away = t[2] ** (1 - part) * t2[2] ** part
+    zoom = (K[0, 0] / t[2]) * (1 - part) + (K2[0, 0] / t2[2]) * part
+    K = (1 - part) * K + part * K2
+    K[0, 0] = K[1, 1] = zoom * away
+    side = (t / t[2]) * (1 - part) + (t2 / t2[2]) * part
+    return K, R, side * away
 
 
 def phone(shape, H):
     """Where the phone is, in mm on the table, and the four corners of its picture."""
     h, w = shape[:2]
-    K = np.array([[FOCAL * w, 0, w / 2], [0, FOCAL * w, h / 2], [0, 0, 1]])
-    # A flat table seen by a camera is K [r1 r2 t]. Undo K and the scale to get the pose.
-    pose = np.linalg.inv(K) @ np.linalg.inv(H)
-    pose /= np.linalg.norm(pose[:, :2], axis=0).mean() * np.sign(pose[2, 2])
-    U, _, Vt = np.linalg.svd(np.c_[pose[:, :2], np.cross(pose[:, 0], pose[:, 1])])
-    R = U @ Vt
-    spot = -R.T @ pose[:, 2]
+    R, t, K = pose(shape, H)
+    spot = -R.T @ t
     rays = np.linalg.inv(K) @ np.array([[0, w, w, 0], [0, 0, h, h], [1, 1, 1, 1]])
     return spot, (spot[:, None] + R.T @ rays * abs(spot[2]) * .22).T
 
@@ -134,7 +148,8 @@ def render(photo, result, matrix, clicks, boxes, outline=bill_plane, view=None):
     elif view is None:
         view = flat_view(photo, result, matrix, photo.shape[1::-1])
     place = lambda points: cv.perspectiveTransform(np.float32([points]), matrix)[0]
-    line(view, place(outline), GREEN, 2, True)
+    if outline is not None:
+        line(view, place(outline), GREEN, 2, True)
     for box, length, width in boxes:
         line(view, place(box), (0, 220, 255), 2, True)
         tag(view, f"{length:.0f} x {width:.0f} mm", place(box).mean(0))
@@ -161,6 +176,22 @@ def tag(view, text, at):
     write(view, text, (x - half + 5, y + 5), WHITE, 16, 600)
 
 
+def hand(view, x, y, strength):
+    """A small closed hand, drawn with circles. strength fades it in and out."""
+    x, y = int(x), int(y)
+    area = view[max(y-30, 0):y+34, max(x-30, 0):x+30]
+    x, y = min(x, 30), min(y, 30)
+    drawn = area.copy()
+    for grow, color in ((3, (30, 30, 30)), (0, WHITE)):  # a dark rim, then the hand
+        cv.ellipse(drawn, (x, y + 6), (15 + grow, 14 + grow), 0, 0, 360, color, -1, cv.LINE_AA)
+        for i, high in enumerate((-5, -9, -9, -6)):
+            cv.line(drawn, (x - 11 + 7 * i, y + high), (x - 11 + 7 * i, y + 4), color, 7 + 2 * grow, cv.LINE_AA)
+        cv.line(drawn, (x - 18, y + 3), (x - 10, y + 10), color, 7 + 2 * grow, cv.LINE_AA)
+    for i in range(3):
+        cv.line(drawn, (x - 8 + 7 * i, y - 7), (x - 8 + 7 * i, y + 1), (90, 90, 90), 1, cv.LINE_AA)
+    cv.addWeighted(drawn, strength, area, 1 - strength, 0, area)
+
+
 class Screen:
     """One big view, two small ones and a bar with the answer."""
 
@@ -168,12 +199,17 @@ class Screen:
         self.order = ["camera", "overhead", "table"]  # the first one is big
         self.frame = None  # part of the table being shown
         self.yaw, self.pitch, self.zoom = .5, .95, 1.
-        self.spin, self.help, self.drag, self.moved = True, False, None, False
-        self.places, self.matrices, self.last, self.count = {}, {}, {}, 0
+        self.spin = self.help = self.moved = self.stale = False
+        self.drag = self.canvas = self.shown = self.opened = None
+        self.turned = False  # has the 3D view been dragged yet?
+        self.places, self.matrices = {}, {}
 
     def enlarge(self, name):
         i = self.order.index(name)
         self.order[0], self.order[i] = self.order[i], self.order[0]
+        self.stale = True
+        if name == "table" and i:
+            self.opened = time.time()  # play the opening again
 
     def layout(self, shape):
         h, w = shape[:2]
@@ -181,92 +217,151 @@ class Screen:
         wide = round(small * w / h)
         self.places = {self.order[0]: (0, 0, w, h), self.order[1]: (w + GAP, 0, wide, small),
                        self.order[2]: (w + GAP, h - small, wide, small)}
-        return np.full((h + BAR, w + GAP + wide, 3), BACK, np.uint8)
+        size = (h + BAR, w + GAP + wide, 3)
+        if self.canvas is None or self.canvas.shape != size:
+            self.canvas = np.full(size, BACK, np.uint8)
 
-    def draw(self, photo, result, clicks, boxes, outline, lost, status):
-        canvas = self.layout(photo.shape)
+    def draw(self, now):
+        """Draw what changed since the last call. Returns False if nothing did."""
+        seconds = time.time() - self.opened if self.opened else 0
+        playing = now.result and (seconds < FLY + (0 if self.turned else HINT) or self.spin)
+        fresh = now is not self.shown or self.stale or self.help
+        if not fresh and not playing:
+            return False
+        self.stale, self.shown = False, now
+        photo, result = now.photo, now.result
+        self.layout(photo.shape)
         if result:
             self.frame = glide(self.frame, framing(photo.shape, result))
-        if self.spin and not self.drag:
-            self.yaw += .008
-        shown = clicks if lost is None else []
-        camera, length = render(photo, result, None, shown, boxes, outline)
-        if lost is not None:
-            # A lost line stays gray where it was last seen.
-            line(camera, cv.perspectiveTransform(np.float32([clicks]), np.linalg.inv(lost))[0], (170, 170, 170), 3)
-        self.matrices = {}
-        self.count += 1
-        for i, (name, (x, y, w, h)) in enumerate(self.places.items()):
-            if i and (i + self.count) % 2 and self.last.get(name) is not None and self.last[name].shape == (h, w, 3):
-                # The two small views take turns, so each frame draws only one of them.
-                canvas[y:y+h, x:x+w] = self.last[name]
-                continue
+            if self.opened is None:
+                self.opened = time.time()
+        clicks = now.clicks if now.lost is None else []
+        self.matrices = {name: self.matrices[name] for name in self.matrices if result}
+        for name, (x, y, w, h) in self.places.items():
+            if not fresh and name != "table":
+                continue  # only the 3D view moves by itself
             if name == "camera":
-                view = camera if x == 0 else cv.resize(camera, (w, h), interpolation=cv.INTER_AREA)
-                if result:
-                    self.matrices[name] = np.diag([w / photo.shape[1], h / photo.shape[0], 1]) @ np.linalg.inv(result[0])
+                view = self.camera(now, clicks, (w, h))
             elif not result:
                 view = np.full((h, w, 3), (20, 20, 20), np.uint8)
                 write(view, "Waiting for a ruler", (w / 2 - 62, h / 2), GRAY, 15)
             elif name == "overhead":
                 matrix = self.matrices[name] = overhead(self.frame, (w, h))
-                view, _ = render(photo, result, matrix, shown, boxes, outline, flat_view(photo, result, matrix, (w, h)))
+                view, _ = render(photo, result, matrix, clicks, [], now.outline, flat_view(photo, result, matrix, (w, h)))
             else:
-                view = self.table(photo, result, shown, boxes, outline, (w, h))
+                view = self.table(now, clicks, (w, h), seconds)
             write(view, VIEWS[name], (12, 24), (0, 0, 0), 15, 700)
             write(view, VIEWS[name], (11, 23), WHITE, 15, 700)
-            canvas[y:y+h, x:x+w] = self.last[name] = view
-        self.bar(canvas[photo.shape[0]:], result, length, clicks, lost, status)
+            self.canvas[y:y+h, x:x+w] = view
+        if fresh:
+            self.bar(self.canvas[photo.shape[0]:], now)
         if self.help:
-            self.keys(canvas)
-        return canvas
+            self.keys()
+            self.stale = True
+        return True
 
-    def table(self, photo, result, clicks, boxes, outline, size):
-        """The table in 3D with a grid under it and the phone above it."""
-        P = orbit(self.frame, size, self.yaw, self.pitch, self.zoom)
+    def camera(self, now, clicks, size):
+        view, _ = render(now.photo, now.result, None, clicks, [], now.outline)
+        if now.lost is not None:
+            # A lost line stays gray where it was last seen.
+            line(view, cv.perspectiveTransform(np.float32([now.clicks]), np.linalg.inv(now.lost))[0], (170, 170, 170), 3)
+        if now.result:
+            h, w = now.photo.shape[:2]
+            self.matrices["camera"] = np.diag([size[0] / w, size[1] / h, 1]) @ np.linalg.inv(now.result[0])
+        return view if view.shape[1] == size[0] else cv.resize(view, size, interpolation=cv.INTER_AREA)
+
+    def table(self, now, clicks, size, seconds):
+        """The table in 3D with a grid under it, the phone above it and a lifted bill in the air."""
+        if self.spin and not self.drag:
+            self.yaw += .008
+        wiggle = seconds - FLY
+        wiggle = 0 if self.turned or not 0 < wiggle < HINT else np.sin(wiggle / HINT * 4 * np.pi) * np.sin(wiggle / HINT * np.pi)
+        eye = orbit(self.frame, size, self.yaw + .3 * wiggle, self.pitch, self.zoom)
+        if seconds < FLY:
+            eye = fly(now.photo.shape, now.result[0], eye, size, seconds / FLY)
+        K, R, t = eye
+        P = K @ np.c_[R, t]
         matrix = self.matrices["table"] = P[:, [0, 1, 3]]  # the table is z = 0, so that column drops out
         view = np.full((size[1], size[0], 3), (20, 18, 16), np.uint8)
-        x, y = self.frame[:2].round()
-        for i in range(-500, 501, 50):
-            line(view, project(P, [[x + i, y - 500, 0], [x + i, y + 500, 0]]), (44, 40, 36))
-            line(view, project(P, [[x - 500, y + i, 0], [x + 500, y + i, 0]]), (44, 40, 36))
-        view = flat_view(photo, result, matrix, size, True, view)
-        view, _ = render(photo, result, matrix, clicks, boxes, outline, view)
-        spot, corners = phone(photo.shape, result[0])
+        if seconds > .5 * FLY:
+            x, y = self.frame[:2].round()
+            for i in range(-500, 501, 50):
+                line(view, project(P, [[x + i, y - 500, 0], [x + i, y + 500, 0]]), (44, 40, 36))
+                line(view, project(P, [[x - 500, y + i, 0], [x + 500, y + i, 0]]), (44, 40, 36))
+        # While the bill is in a hand, show the table from just before, and the bill above it.
+        photo, result = now.desk if now.quad else (now.photo, now.result)
+        view = flat_view(photo, result, matrix, size, seconds >= FLY, view)
+        view, _ = render(photo, result, matrix, clicks, [], None if now.quad else now.outline, view)
+        if now.quad:
+            self.lifted(view, now, P)
+        if seconds < FLY:
+            return view
+        blue = (235, 190, 120)
+        spot, corners = phone(now.photo.shape, now.result[0])
         tip, base = project(P, [spot])[0], project(P, corners)
         for corner in base:
-            line(view, [tip, corner], (235, 190, 120))
-        line(view, base, (235, 190, 120), 2, True)
-        ruler = cv.perspectiveTransform(result[1].mean(0)[None, None], result[0])[0, 0]
-        line(view, [tip, project(P, [[*ruler, 0]])[0]], (110, 90, 60))
-        away = np.linalg.norm(spot - [*ruler, 0])
-        write(view, f"Phone {away / 10:.0f} cm away", (11, size[1] - 12), (235, 190, 120), 14, 600)
+            line(view, [tip, corner], blue)
+        line(view, base, blue, 2, True)
+        home = cv.perspectiveTransform(now.result[1].mean(0)[None, None], now.result[0])[0, 0]
+        away = np.linalg.norm(spot - [*home, 0])
+        write(view, f"Phone {away / 10:.0f} cm away", (11, size[1] - 12), blue, 14, 600)
+        if now.quad:
+            write(view, f"Bill {max(0, -now.quad[0][:, 2].mean()) / 10:.0f} cm above the table", (150, size[1] - 12), GREEN, 14, 600)
+        elif wiggle:
+            hand(view, size[0] / 2 - 90 * wiggle, size[1] * .8, min(1, 4 * (HINT - seconds + FLY), 4 * (seconds - FLY)))
+            write(view, "Drag to turn", (size[0] / 2 - 42, size[1] * .8 + 50), WHITE, 15, 600)
         return view
 
-    def bar(self, bar, result, length, clicks, lost, status):
+    def lifted(self, view, now, P):
+        """Cut the bill out of the photo and hang it at its real place in the air."""
+        corners, pixels = now.quad
+        place = project(P, corners)
+        # A soft dark patch straight below it shows where it hangs.
+        shade = view.copy()
+        cv.fillConvexPoly(shade, np.int32(project(P, corners * [1, 1, 0]).round()), (0, 0, 0), cv.LINE_AA)
+        cv.addWeighted(shade, .45, view, .55, 0, view)
+        for corner in corners:
+            line(view, project(P, [corner, corner * [1, 1, 0]]), (80, 120, 70))
+        M = cv.getPerspectiveTransform(np.float32(pixels), np.float32(place))
+        mask = cv.fillConvexPoly(np.zeros(view.shape[:2], np.uint8), np.int32(place.round()), 255)
+        cv.copyTo(cv.warpPerspective(now.photo, M, view.shape[1::-1], flags=cv.INTER_AREA), mask, view)
+        line(view, place, GREEN, 2, True)
+
+    def bar(self, bar, now):
+        bar[:] = BACK
+        length = cv.norm(now.clicks[1] - now.clicks[0]) if len(now.clicks) == 2 and now.lost is None else None
         if length:
             end = write(bar, f"{length:.1f} mm", (14, 50), WHITE, 40, 700)[0]
             write(bar, f"{length / 1000:.4f} m", (end + 16, 49), GRAY, 22)
-        elif lost is not None:
+        elif now.lost is not None:
             write(bar, "Line lost. Put the object back or press R", (14, 46), GRAY, 22)
-        elif result:
-            write(bar, "Click the other end" if clicks else "Click two points to measure", (14, 46), GRAY, 22)
+        elif now.result:
+            write(bar, "Click the other end" if now.clicks else "Click two points to measure", (14, 46), GRAY, 22)
         else:
             write(bar, "Lay a $1 bill, a $100 bill or a bank card flat in view", (14, 46), GRAY, 22)
+        text = NAMES.get(now.side, "Table remembered" if now.result else "Looking...")
+        if now.quad:
+            text = "Ruler lifted"
+        text = "Paused" if now.paused else text
         w = bar.shape[1]
-        text = status or (NAMES.get(result[3], "Bill") if result else "Looking...")
-        cv.circle(bar, (w - 250, 40), 6, GREEN if result and not status else (0, 190, 255), -1, cv.LINE_AA)
-        write(bar, text, (w - 236, 46), WHITE, 18, 600)
+        cv.circle(bar, (w - 270, 40), 6, GREEN if now.side and not now.paused else (0, 190, 255), -1, cv.LINE_AA)
+        write(bar, text, (w - 256, 46), WHITE, 18, 600)
         write(bar, "H  help", (w - 70, 46), GRAY, 16)
 
-    def keys(self, canvas):
-        h, w = canvas.shape[:2]
-        x, y = w // 2 - 270, h // 2 - 215
-        panel = canvas[y:y+430, x:x+540]
-        panel[:] = panel // 8 + 18
+    def keys(self):
+        """The help: everything else goes dark behind a solid card."""
+        self.canvas[:] = self.canvas // 5
+        h, w = self.canvas.shape[:2]
+        tall = 70 + 42 * len(HELP)
+        x, y = w // 2 - 330, max(0, (h - tall) // 2)
+        card = self.canvas[y:y+tall, x:x+660]
+        card[:] = (34, 32, 30)
+        cv.rectangle(card, (0, 0), (659, card.shape[0] - 1), (90, 86, 80), 1)
+        write(card, "Help", (32, 44), GREEN, 24, 700)
+        write(card, "H to close", (550, 42), GRAY, 16)
         for i, (key, text) in enumerate(HELP):
-            write(panel, key, (28, 48 + 31 * i), WHITE, 17, 600)
-            write(panel, text, (230, 48 + 31 * i), (190, 190, 190), 17)
+            write(card, key, (32, 88 + 42 * i), WHITE, 20, 700)
+            write(card, text, (260, 88 + 42 * i), WHITE, 20)
 
     def find(self, x, y):
         """Which view is under the mouse, and the spot inside it."""
@@ -281,17 +376,18 @@ class Screen:
         big = name == self.order[0]
         if event == cv.EVENT_MOUSEWHEEL and name == "table":
             self.zoom = float(np.clip(self.zoom * (1.1 if flags > 0 else 1 / 1.1), .5, 4))
+            self.stale = True
         elif event == cv.EVENT_LBUTTONDOWN and name == "table":
             self.drag, self.moved = (x, y), False
         elif event == cv.EVENT_LBUTTONDOWN and name and not big:
             self.enlarge(name)
-        elif event == cv.EVENT_LBUTTONDOWN and big and name in self.matrices:
+        elif event == cv.EVENT_LBUTTONDOWN and name in self.matrices:
             return self.spot(name, spot)
         elif event == cv.EVENT_MOUSEMOVE and self.drag:
             if self.moved or np.hypot(x - self.drag[0], y - self.drag[1]) > 4:
                 self.yaw += (x - self.drag[0]) * -.008
                 self.pitch = float(np.clip(self.pitch - (y - self.drag[1]) * .006, 0, 1.2))
-                self.drag, self.moved, self.spin = (x, y), True, False
+                self.drag, self.moved, self.turned, self.spin, self.stale = (x, y), True, True, False, True
         elif event == cv.EVENT_LBUTTONUP and self.drag:
             self.drag = None
             # A press without a drag is a normal click.

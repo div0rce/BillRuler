@@ -105,10 +105,10 @@ class Table:
     def rest(self, photo, bill, plane):
         """The bill lies on the table, so its matrix is the table's matrix."""
         if self.H is None or bill[3:4] != self.side:
-            self.corners, self.since, self.seeded, self.lifted = plane, time.time(), 0, False
+            self.corners, self.since, self.seeded, self.lifted, self.spots = plane, time.time(), 0, False, self.spots[:0]
+        moved = np.inf if self.H is None else np.abs(cv.perspectiveTransform(bill[1][None], self.H)[0] - plane).max()
         self.H, self.home, self.side = bill[0], plane, bill[3:4]
-        self.corners = cv.perspectiveTransform(bill[1][None], self.H)[0]
-        if time.time() - self.seeded > 1 or len(self.spots) < 60:
+        # Learn the spots again now and then, but never while the bill is on the move.
+        # They must stay as they were, or a slow lift would never look like a lift.
+        if time.time() - self.seeded > 1 and (moved < 2 or len(self.spots) < 12):
             self.seed(photo, bill[1])
-        else:
-            self.places = cv.perspectiveTransform(self.spots[:, None], self.H)[:, 0]
