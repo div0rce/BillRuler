@@ -7,6 +7,7 @@
 This file opens the camera and the window. live.py does the tracking in its own thread and
 screen.py draws, so the picture stays smooth even while a frame is being worked on.
 """
+import faulthandler
 import os
 import subprocess
 import sys
@@ -100,6 +101,15 @@ def save_photo(raw):
     print("Saved" if cv.imwrite(str(file), raw) else "Could not save", file, flush=True)
 
 
+def quit_app(live, code):
+    """Let go of the camera and stop, even if a background network is still busy."""
+    faulthandler.cancel_dump_traceback_later()
+    threading.Timer(4, os._exit, [code]).start()
+    live.stop()
+    cv.destroyAllWindows()
+    os._exit(code)
+
+
 def run(path):
     """Show the newest result about 60 times a second and handle the mouse and the keys."""
     camera = photo = None
@@ -123,6 +133,9 @@ def run(path):
     started = checked = time.time()
     while live.thread.is_alive():
         begin = time.time()
+        # If this loop or the camera hangs for about 8 seconds, stop, so that Webcam.command starts us again.
+        if not camera or live.paused or begin - live.beat < 3:
+            faulthandler.dump_traceback_later(5, exit=True)
         if live.now:
             guide.watch(live.now)
             if screen.draw(live.now, live.now.note or guide.note()):
@@ -135,9 +148,7 @@ def run(path):
         if camera and begin - checked > .5:
             checked = begin
             if saved_change(started):
-                print("Code changed, reloading", flush=True)
-                live.stop()
-                os.execv(sys.executable, [sys.executable, *sys.argv])
+                quit_app(live, 3)  # Webcam.command starts the new version
         key = cv.waitKeyEx(max(1, int(1000 * (begin + 1/60 - time.time()))))
         if key in (27, ord("q")) or live.now and cv.getWindowProperty(title, cv.WND_PROP_VISIBLE) < 1:
             break
@@ -165,10 +176,9 @@ def run(path):
             guide.move(1)
         if key in LEFT:
             guide.move(-1)
-    live.stop()
-    cv.destroyAllWindows()
     if live.problem:
         raise live.problem
+    quit_app(live, 0)
 
 
 if __name__ == "__main__":

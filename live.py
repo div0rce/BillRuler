@@ -25,6 +25,7 @@ class Live:
         self.camera, self.raw = camera, photo
         self.now = None  # what the window shows
         self.problem = None
+        self.beat = time.time()  # when the last frame was done
         self.want = "any"  # which ruler to look for: any, bill or card
         self.photo = None
         self.paused, self.running = False, True
@@ -170,6 +171,7 @@ class Live:
         if self.capture and self.capture.look(raw, photo, self.result):
             self.album, self.capture = self.capture.folder, None
         self.publish()
+        self.beat = time.time()
 
     def find_photo(self, photo):
         """The ruler in a single photo, where there is time to search it all."""

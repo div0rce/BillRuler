@@ -39,8 +39,8 @@ These are Depth Anything 3 Small (105 MB) and MobileSAM (44 MB), both Apache 2.0
 
 Open `Webcam.command` to use the first camera named iPhone on this Mac, or run
 `.venv/bin/python bill.py camera` for the default one. Lay the bill (either side
-up) or card on the same flat surface as the object, then click two points. If the app stops,
-`Webcam.command` starts it again, and it reloads by itself when a code file is saved.
+up) or card on the same flat surface as the object, then click two points. `Webcam.command` is also a
+watchdog: it starts the app again when it crashes, when it freezes, and when a code file is saved.
 
 Press **G** for the guided demo. It says what to do, checks that it happened and moves on.
 [DEMO.md](DEMO.md) has the same steps with what to say.
