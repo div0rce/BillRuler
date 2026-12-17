@@ -164,8 +164,8 @@ class Live:
             if self.where is not None:
                 found = align(photo, self.where, 2, self.side)
                 found = found if found and found[2] >= .32 else None
-        # A card is the second choice: use it when asked to, or after a full search found no bill.
-        if not found and self.misses >= 10 and (self.want == "card" or self.want == "any" and self.finder.empty):
+        # A card is the second choice: use it when asked to, or after three searches found no bill.
+        if not found and self.misses >= 10 and (self.want == "card" or self.want == "any" and self.finder.empty > 2):
             card = find_card(photo)
             found = card and (*card, 1, "card")
         if not (found and found[3] == "card") and self.want != "card":
