@@ -1,0 +1,2 @@
+"""Baseline through flowtrack.py; must match arena/baseline.py."""
+import os,sys; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__))); from flowtrack import Tracker

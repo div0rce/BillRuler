@@ -1,0 +1,11 @@
+scene              lost  wrong>10px  jumps>5px  maxjump  err_med  err_max  wobble  ms
+hard still           0     0/ 80      0        0.2      5.4     5.7    0.14    24
+hard dark            0     0/ 40      0        0.3      5.4     6.4    0.23    19
+hard moving          0     5/ 60     10       18.3      5.8    20.4    4.44    22
+hard hand            0     0/ 60      0        3.9      5.3     7.7    1.87    29
+hard restarts        0     3/ 25      6       25.6      5.6    27.4    7.65   163
+earlier still        0     0/ 80      0        0.1      8.1     8.3    0.07    23
+earlier dark         0     0/ 40      0        0.1      8.1     8.2    0.05    20
+earlier moving       0     0/ 60      0        3.1      8.5     9.7    1.06    22
+earlier hand         0     0/ 60      0        4.7      8.1     8.6    1.35    18
+earlier restarts     0     3/ 25      6       22.5      8.1    28.2    7.19   148

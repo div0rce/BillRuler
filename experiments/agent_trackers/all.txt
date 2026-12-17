@@ -1,0 +1,61 @@
+## t_base
+scene              lost  wrong>10px  jumps>5px  maxjump  err_med  err_max  wobble  ms
+hard still           0     0/ 80      0        0.2      5.3     5.7    0.14    29
+hard dark            0     0/ 40      0        0.2      5.4     6.4    0.24    42
+hard moving          0     0/ 60      0        3.0      5.3     8.6    1.76    37
+hard hand            0     2/ 60      1       10.0      5.3    11.0    2.75    45
+hard restarts        0     3/ 25      6       25.6      5.6    27.4    7.65   140
+earlier still        0     0/ 80      0        0.1      8.1     8.3    0.07    42
+earlier dark         0     0/ 40      0        0.1      8.0     8.2    0.06    38
+earlier moving       0     9/ 60      0        3.2      8.2    11.6    1.69    31
+earlier hand         0     0/ 60      3       10.1      8.1     8.6    2.27    32
+earlier restarts     0     3/ 25      6       22.5      8.1    28.2    7.19   107
+## t_fastlk
+scene              lost  wrong>10px  jumps>5px  maxjump  err_med  err_max  wobble  ms
+hard still           0     0/ 80      0        0.1      5.3     5.7    0.13    18
+hard dark            0     0/ 40      0        0.2      5.4     6.4    0.24    19
+hard moving          0     0/ 60      0        3.0      5.5     8.7    1.70    17
+hard hand            0     0/ 60      0        4.8      5.3     7.5    1.83    20
+hard restarts        0     3/ 25      6       25.6      5.6    27.4    7.65   133
+earlier still        0     0/ 80      0        0.1      8.1     8.3    0.08    16
+earlier dark         0     0/ 40      0        0.1      8.0     8.2    0.06    20
+earlier moving       0     9/ 60      0        3.1      8.3    11.4    1.70    19
+earlier hand         0     0/ 60      1        9.2      8.1     8.6    1.83    18
+earlier restarts     0     3/ 25      6       22.5      8.1    28.2    7.19   130
+## t_lk_oneplane
+scene              lost  wrong>10px  jumps>5px  maxjump  err_med  err_max  wobble  ms
+hard still           0     7/ 80     12       25.2      5.4    26.4    5.41   207
+hard dark            0     7/ 40     12       47.1      5.3    66.9    9.84   180
+hard moving          0    12/ 60     22       52.7      5.6    61.7    8.08   177
+hard hand            0     9/ 60     12       71.3      5.3    84.0   11.11   183
+hard restarts        0     3/ 25      6       25.6      5.6    27.4    7.65   157
+earlier still        0    23/ 80     34       66.0      8.1    76.2   10.29   148
+earlier dark         0    26/ 40     27       63.0     26.6    74.4   13.06   124
+earlier moving       0    20/ 60     28       57.0      8.6    71.5    9.56   121
+earlier hand         0    30/ 60     24       68.2     17.1    87.4   21.62   103
+earlier restarts     0     3/ 25      6       22.5      8.1    28.2    7.19   102
+## t_dis fast
+scene              lost  wrong>10px  jumps>5px  maxjump  err_med  err_max  wobble  ms
+hard still           0     0/ 80      0        0.4      6.0     6.6    0.30    23
+hard dark            0     0/ 40      0        0.3      5.8     6.4    0.24    25
+hard moving          0     0/ 60      0        3.4      5.9     9.5    1.79    27
+hard hand            0     1/ 60      2        8.3      5.9    10.0    2.08    26
+hard restarts        0     3/ 25      6       25.6      5.6    27.4    7.65   116
+earlier still        0     0/ 80      0        0.2      8.5     8.7    0.15    18
+earlier dark         0     0/ 40      0        0.2      8.5     8.6    0.14    18
+earlier moving       0    10/ 60      0        3.0      8.6    12.0    1.68    19
+earlier hand         0     0/ 60      0        2.7      8.5     8.7    1.43    17
+earlier restarts     0     3/ 25      6       22.5      8.1    28.2    7.19    88
+## t_dis fast one plane
+scene              lost  wrong>10px  jumps>5px  maxjump  err_med  err_max  wobble  ms
+hard still           0    76/ 80     39       69.2     22.9    81.1   25.22    18
+hard dark            0    37/ 40     20       71.3     22.7    83.9   22.40    22
+hard moving          0    55/ 60     31       60.1     21.6    97.4   31.12    24
+hard hand            0    49/ 60     29       73.3     22.8    86.4   11.05    52
+hard restarts        0     3/ 25      6       25.6      5.6    27.4    7.65   197
+earlier still        0    74/ 80     41       87.9     26.4   103.4   35.85    41
+earlier dark         0    36/ 40     15       74.4     25.5    86.7   11.71    42
+earlier moving       0    59/ 60     26       89.3     28.2   102.4   34.07    52
+earlier hand         0    53/ 60     21       84.3     26.3    99.9   26.30    62
+earlier restarts     0     3/ 25      6       22.5      8.1    28.2    7.19   269
+22:44  up 1 day,  5:42, 3 users, load averages: 20.56 26.04 30.47
