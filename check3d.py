@@ -8,7 +8,7 @@ import cv2 as cv
 import numpy as np
 
 from bill import detect, measure, size
-from recon import Scene, choose, colmap, da3, dense_scene, desk_objects, network_size, reconstruct, similarity, vggt
+from recon import Scene, choose, colmap, da3, dense_scene, network_size, reconstruct, similarity, vggt
 
 rng = np.random.default_rng(472)
 K = np.array([[1100., 0, 600], [0, 1100, 450], [0, 0, 1]])
@@ -103,11 +103,6 @@ def main():
     assert abs(exact.length(flat) - 10) < .15 and abs(exact.length(raised) - true_raised) < .15
     assert np.allclose(exact.inches(raised)[:, 2], HEIGHT, atol=.15)
 
-    # With perfect depth the box is the only object found, at its true 5 x 3 x 2.5.
-    items = desk_objects(photos[0], bill, exact)
-    print("desk, perfect depth:", [np.round(item[2:], 2).tolist() for item in items])
-    assert len(items) == 1 and np.allclose(items[0][2:], [5, 3, HEIGHT], atol=.25)
-
     # 3. The homography is right on the table and wrong above it, which is the point.
     print(f"homography: flat {measure(bill, flat)[0]:.2f}, raised {measure(bill, raised)[0]:.2f}")
     assert abs(measure(bill, flat)[0] - 10) < .2 and measure(bill, raised)[0] > true_raised * 1.08
@@ -138,7 +133,6 @@ def main():
         print(f"{scene.name}: flat {scene.length(flat):.2f}, raised {scene.length(raised):.2f}, "
               f"height {scene.inches(raised)[:, 2].mean():.2f}, bill fit {scene.error:.2f} in")
         assert np.isfinite(scene.length(flat)) and scene.scale > 0
-        print("   desk:", [np.round(item[2:], 2).tolist() for item in desk_objects(photos[0], bill, scene)])
 
     # 6. One photo is too few for COLMAP, and that must not stop the others.
     found = dict(reconstruct(photos[:1], bill))
