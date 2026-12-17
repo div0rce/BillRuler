@@ -55,6 +55,32 @@ class Scene:
         a, b = self.inches(clicks)
         return np.linalg.norm(a - b)
 
+    def flat_error(self, clicks):
+        """Predict how wrong the homography is, as a fraction, for these points.
+
+        Similar triangles: a point at height h under a camera at height c looks
+        c / (c - h) times too big when you pretend it lies on the table.
+        """
+        camera = -self.t[2]  # the camera is the origin, so t is its place in inches
+        height = self.inches(clicks)[:, 2]
+        return np.max(np.abs(height / np.maximum(camera - height, 1e-6)))
+
+
+def choose(homography, scenes, clicks, tolerance=.05):
+    """Pick the reading to trust. Returns (inches, source, predicted flat error).
+
+    The homography is the most precise method while its flat assumption holds, so
+    keep it until 3D predicts that it misses the project's 5% target. Every 3D
+    method must reproduce the bill, so trust the one that does that best.
+    """
+    if not scenes:
+        return homography, "Homography", None
+    best = min(scenes, key=lambda scene: scene.error)
+    miss = best.flat_error(clicks)
+    if miss <= tolerance:
+        return homography, "Homography", miss
+    return best.length(clicks), best.name, miss
+
 
 def similarity(source, target):
     """Umeyama's closed form: scale s, rotation R, shift t with target = s R source + t."""

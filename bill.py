@@ -1,4 +1,5 @@
 import sys
+import time
 from pathlib import Path
 import cv2 as cv
 import numpy as np
@@ -235,7 +236,7 @@ def run(path):
         raw = cv.imread(path)
         if raw is None:
             sys.exit("Cannot read photo")
-    title = "BillRuler | Space: pause/resume   B: overhead   A: auto boxes   R: reset   Q: quit"
+    title = "BillRuler | Space: pause/resume   B: overhead   A: auto boxes   3: compare in 3D   V: save photo   R: reset   Q: quit"
     clicks = []
     top = None
     anchor = None
@@ -310,6 +311,16 @@ def run(path):
         if key == ord("r"):
             clicks.clear()
             anchor = saved = lost = None
+        if key == ord("v"):
+            # Collect photos of one scene from several positions for COLMAP.
+            folder = Path(__file__).with_name("captures")
+            folder.mkdir(exist_ok=True)
+            file = folder / f"{time.strftime('%Y%m%d_%H%M%S')}_{time.time_ns() // 1000000 % 1000:03}.png"
+            print("Saved" if cv.imwrite(str(file), raw) else "Could not save", file, flush=True)
+        if key == ord("3"):
+            from compare import show_frame  # loaded on demand, compare.py imports this file
+            if not show_frame(raw):
+                print("No clear bill in this frame", flush=True)
     if camera:
         camera.release()
     cv.destroyAllWindows()

@@ -12,7 +12,7 @@ import cv2 as cv
 import numpy as np
 
 from bill import detect, measure
-from recon import Scene, reconstruct
+from recon import Scene, choose, reconstruct
 
 TITLE = "BillRuler 3D"
 PANEL = (660, 560)  # width and height of the photo panel and of the 3D panel
@@ -130,10 +130,14 @@ class View:
 
     def draw(self):
         view = np.hstack([self.draw_photo(), self.draw_cloud()])
-        table = np.full((232, view.shape[1], 3), 14, np.uint8)
+        table = np.full((268, view.shape[1], 3), 14, np.uint8)
         y = 28
         if len(self.clicks) == 2:
             rows = readings(self.bill, self.scenes, self.clicks)
+            inches, source, miss = choose(rows[1][1], self.scenes, self.clicks)
+            write(table, f"{inches:.2f} in", (14, 36), (255, 255, 255), 1.1, 2)
+            write(table, verdict(source, miss), (270, 32), (255, 255, 255))
+            y = 68
             longest = max(row[1] for row in rows)
             for i, (name, inches, height, error) in enumerate(rows):
                 color = COLORS[i % len(COLORS)]
@@ -152,7 +156,7 @@ class View:
             write(table, f"{method}: {note}", (14, y), (120, 120, 120))
             y += 26
         status = "Reconstructing...   " if self.busy else ""
-        write(table, status + KEYS, (14, 222), (0, 200, 255) if self.busy else (150, 150, 150))
+        write(table, status + KEYS, (14, 258), (0, 200, 255) if self.busy else (150, 150, 150))
         return np.vstack([view, table])
 
     def mouse(self, event, x, y, flags, data):
@@ -172,8 +176,17 @@ class View:
             self.drag = None
 
 
-def write(image, text, at, color=(255, 255, 255)):
-    cv.putText(image, text, at, 0, .52, color, 1, cv.LINE_AA)
+def write(image, text, at, color=(255, 255, 255), scale=.52, thickness=1):
+    cv.putText(image, text, at, 0, scale, color, thickness, cv.LINE_AA)
+
+
+def verdict(source, miss):
+    """Say in words why this number was chosen."""
+    if miss is None:
+        return "Homography. Flatness not checked yet"
+    if source == "Homography":
+        return f"Homography. Points look flat (expected error from height {miss:.0%})"
+    return f"{source}. Points are off the table, so the homography would be about {miss:.0%} off"
 
 
 def solve(view, photos, name, vggt_path):
@@ -210,6 +223,17 @@ def show(view, photos, name="", vggt_path=None):
     cv.destroyWindow(TITLE)
 
 
+def show_frame(frame):
+    """Open the 3D view on one webcam frame. Returns False when no bill is clear."""
+    scale = min(1, 1200 / max(frame.shape[:2]))
+    photo = cv.resize(frame, None, fx=scale, fy=scale, interpolation=cv.INTER_AREA)
+    bill = detect(photo)
+    if not bill or bill[2] < .32:
+        return False
+    show(View(photo, bill), [photo])
+    return True
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("path", nargs="?", default=str(Path(__file__).with_name("ruler.jpg")))
@@ -227,6 +251,8 @@ def main():
         return show(view, photos, name, vggt_path)
     solve(view, photos, name, vggt_path)
     if len(view.clicks) == 2:
+        inches, source, miss = choose(measure(bill, view.clicks)[0], view.scenes, view.clicks)
+        print(f"Answer: {inches:.2f} in. {verdict(source, miss)}")
         for method, inches, height, error in readings(bill, view.scenes, view.clicks):
             print(f"{method:24} {inches:6.2f} in")
     for method, note in view.notes.items():

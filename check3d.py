@@ -8,7 +8,7 @@ import cv2 as cv
 import numpy as np
 
 from bill import detect, measure, size
-from recon import Scene, colmap, da3, dense_scene, network_size, reconstruct, similarity, vggt
+from recon import Scene, choose, colmap, da3, dense_scene, network_size, reconstruct, similarity, vggt
 
 rng = np.random.default_rng(472)
 K = np.array([[1100., 0, 600], [0, 1100, 450], [0, 0, 1]])
@@ -117,6 +117,15 @@ def main():
     # Known limit: at an edge, the nearest sparse points can belong to the table.
     edge = project(on_edge, *poses[0])
     print(f"{sfm.name}: at the box edge {sfm.length(edge):.2f} (true 4.80), height {sfm.inches(edge)[:, 2].round(2)}")
+
+    # The self-check keeps the homography on the table and drops it on the box, and
+    # its predicted error matches the homography's real error there.
+    answer, source, miss = choose(measure(bill, flat)[0], [sfm], flat)
+    assert source == "Homography" and abs(answer - 10) < .2 and miss < .02
+    answer, source, miss = choose(measure(bill, raised)[0], [sfm], raised)
+    actual = measure(bill, raised)[0] / true_raised - 1
+    print(f"self-check on the box: picks {source}, predicts {miss:.1%} flat error, actual {actual:.1%}")
+    assert source == sfm.name and abs(answer - 3.5) < .1 and abs(miss - actual) < .02
 
     # 5. DA3 runs and returns usable numbers. Its accuracy is reported, not asserted.
     for scene in (da3(photos[:1]), da3(photos)):
