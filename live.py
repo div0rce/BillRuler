@@ -21,7 +21,7 @@ from tracker import Shape, align, bill_plane, carry, extract, stabilize
 
 
 # What a click does, and what to tell the user before the first one.
-HINTS = {"line": None, "lines": "Click points. They connect", "object": "Click an object",
+HINTS = {"line": None, "lines": "Click points. End on the first to close", "object": "Click an object",
          "paint": "Paint over an object"}
 
 

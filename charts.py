@@ -74,7 +74,7 @@ def card_fit(view, now):
     """A real card has one focal length where its sides have the right shape."""
     h, w = now.photo.shape[:2]
     miss = np.array([misfit(now.bill[1], focal * w, w, h) for focal in FOCALS]) * 100
-    area = panel(view, "1  Card shape test", "are its sides equal and square? (by focal length)", f"{miss.min():.1f}% off")
+    area = panel(view, "1  Card shape test", "wrong sides and angles, per focal length", f"{miss.min():.1f}% off")
     top = max(12, miss.max())
     curve(area, FOCALS[[0, -1]], [7, 7], FOCALS[[0, -1]], (0, top), DIM, 1)
     points = curve(area, FOCALS, miss, FOCALS[[0, -1]], (0, top), GREEN)
@@ -150,7 +150,7 @@ class Charts:
     def length(self, view, now, clock):
         if len(now.clicks) < 2 or now.lost is not None:
             self.lengths.clear()
-            panel(view, "4  Result", "click two points to see homography against one scale")
+            panel(view, "4  Result", "click two points with Line")
             return
         pixels = cv.perspectiveTransform(np.float32([now.clicks]), np.linalg.inv(now.result[0]))[0]
         length, simple = measure(now.result, pixels)

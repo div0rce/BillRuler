@@ -419,7 +419,7 @@ class Screen:
             end = write(bar, f"{np.linalg.norm(steps, axis=1).sum():.1f} mm", (14, 50), WHITE, 40, 700)[0]
             closed = len(now.path) > 3 and now.path[0] is now.path[-1]
             write(bar, f"around, {cv.contourArea(np.float32(now.path)) / 100:.1f} cm2 inside" if closed
-                  else f"total of {len(steps)}. Click the first point to close", (end + 14, 49), GRAY, 18)
+                  else f"in {len(steps)} line{'s' * (len(steps) > 1)}", (end + 14, 49), GRAY, 18)
         elif now.hint and now.result:
             write(bar, now.hint, (14, 46), WHITE, 22)
         elif length:

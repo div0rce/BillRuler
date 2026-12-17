@@ -41,7 +41,7 @@ def follow_card(before, photo, last, home, repair=True):
     wins, and an edge under a hand is taken from the guess. repair: also fix a wrong shape. A wrong shape counts as one edge less.
     """
     gray = cv.GaussianBlur(cv.cvtColor(photo, cv.COLOR_BGR2GRAY), (5, 5), 0)
-    best, most = None, -1
+    best, most = None, -2
     for guess in (home, slide(before, photo, last), last):
         if guess is not None:
             corners, seen = sharpen(gray, guess, 3)
@@ -58,7 +58,7 @@ def follow_card(before, photo, last, home, repair=True):
 def off_shape(corners, photo):
     """How far this is from a real card seen through our phone camera. 0 is perfect."""
     h, w = photo.shape[:2]
-    return misfit(corners, FOCAL * w, w, h) if cv.isContourConvex(corners) else 9
+    return misfit(corners, FOCAL * w, w, h) if cv.isContourConvex(np.float32(corners)) else 9
 
 
 def complete(gray, corners, seen):

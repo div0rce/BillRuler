@@ -45,7 +45,7 @@ def solid(photo, mask, result):
     pixels = np.c_[x, y][pick]
     high = depths(photo, result).mm(pixels)[:, 2]
     # The top is everything close to the highest part. Its middle value ignores single bad spots.
-    height = np.median(high[high > .8 * np.percentile(high, 95)])
+    height = np.median(high[high >= .8 * np.percentile(high, 95)])
     if height < 10:
         return  # within the noise of the network, so call it flat
     points, _ = stand(pixels, np.clip(high, 0, height), photo.shape, result)
