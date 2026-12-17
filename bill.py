@@ -1,4 +1,5 @@
 """Find a $1 bill with SIFT, then measure anything lying flat beside it."""
+import os
 import sys
 import time
 from pathlib import Path
@@ -318,6 +319,18 @@ def render(photo, result, top, clicks, boxes):
     return view, label
 
 
+def saved_change(started):
+    """True if this file was saved since it started and the new code at least parses."""
+    file = Path(__file__)
+    if file.stat().st_mtime == started:
+        return False
+    try:
+        compile(file.read_text(), str(file), "exec")
+        return True
+    except (SyntaxError, ValueError):
+        return False  # half-finished edit, keep the old code running
+
+
 def run(path):
     """Main loop: read a frame, find the bill, track the clicks, draw, handle keys."""
     camera = None
@@ -356,6 +369,7 @@ def run(path):
     photo = result = None
     boxes = []
     misses = 10  # nothing to hold on to yet
+    started = Path(__file__).stat().st_mtime
     while True:
         # 1. Get a frame and find the bill in it.
         if photo is None or (camera and not frozen):
@@ -406,6 +420,11 @@ def run(path):
         view = cv.copyMakeBorder(view,0,38,0,0,cv.BORDER_CONSTANT)
         cv.putText(view,label,(8,len(view)-12),0,min(.55,view.shape[1]/750),(255,255,255),1,cv.LINE_AA)
         cv.imshow(title, view)
+        # Reload with the new code whenever this file is saved.
+        if camera and saved_change(started):
+            print("bill.py changed, reloading", flush=True)
+            camera.release()
+            os.execv(sys.executable, [sys.executable, *sys.argv])
         # 4. Keys.
         key = cv.waitKey(1 if camera and not frozen else 15)
         if key in (27, ord("q")) or cv.getWindowProperty(title, cv.WND_PROP_VISIBLE) < 1:
