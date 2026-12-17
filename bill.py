@@ -291,6 +291,7 @@ def run(path):
     misses = 10  # nothing to hold on to yet
     finder = Search()
     paper = PaperCorners()
+    where = side = None  # unsmoothed corners in the last frame, carried along even if one frame is bad
     shape = Shape()
     edges = bill_plane
     checked = 0
@@ -308,10 +309,11 @@ def run(path):
             found = None
             if camera is None:
                 found = detect(photo)
-            elif result:
+            elif where is not None:
                 # Follow the bill from the last frame.
-                side = result[3]
-                found = align(photo, carry(before, photo, result[1], side), 2, side)
+                where = carry(before, photo, where, side)
+                if where is not None:
+                    found = align(photo, where, 2, side)
             good = bool(found and found[2] >= .32)
             if camera:
                 # Search in the background when lost. Double-check while moving and every 2 seconds.
@@ -326,6 +328,7 @@ def run(path):
                     checked = time.time()
                 if good:
                     found = shape.hold(found)
+                    where, side = found[1], found[3]
             misses = 0 if good else misses + 1
             # One bad frame must not move the outline. Wait for 10 before giving up.
             if good or misses > 10:

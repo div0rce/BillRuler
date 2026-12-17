@@ -141,22 +141,24 @@ def soft_affine(before, after, trust):
 
 
 def carry(before, photo, corners, side):
-    """Move the corners along with the bill's motion since the last frame."""
+    """Move the corners along with the bill's motion since the last frame. None if unsure."""
     M = cv.getPerspectiveTransform(flat_frame, np.float32(corners))
     start = cv.perspectiveTransform(all_spots[side][::3], M)
     start = start[((start > 4) & (start < np.float32(photo.shape[1::-1]) - 4)).all((1, 2))]
     if len(start) < 12:
-        return corners
+        return
     a, b = (cv.cvtColor(frame, cv.COLOR_BGR2GRAY) for frame in (before, photo))
-    end, ok, _ = cv.calcOpticalFlowPyrLK(a, b, start, None, winSize=(21,21), maxLevel=4)
+    end, ok, _ = cv.calcOpticalFlowPyrLK(a, b, start, None, winSize=(41,41), maxLevel=4)
     ok = ok.ravel() > 0
-    if ok.sum() < 12 or np.linalg.norm(end - start, axis=2)[ok].max() < .5:
+    if ok.sum() < 12:
+        return
+    if np.median(np.linalg.norm(end - start, axis=2)[ok]) < .3:
         return corners  # nothing moved
     # Between two frames the motion is tiny, so shift, turn and stretch describe it. A homography
     # would also fit the noise and throw a covered corner far away.
-    M, mask = cv.estimateAffine2D(start[ok], end[ok], ransacReprojThreshold=3)
-    if M is None or mask.sum() < .4 * ok.sum():
-        return corners
+    M, mask = cv.estimateAffine2D(start[ok], end[ok], ransacReprojThreshold=4)
+    if M is None or mask.sum() < max(12, .25 * ok.sum()):
+        return
     return cv.transform(corners[None], M)[0]
 
 

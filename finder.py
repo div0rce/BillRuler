@@ -154,6 +154,8 @@ class Search:
             corners, side = self.found[1], self.found[3]
             for before, after in zip(self.photos, self.photos[1:]):
                 corners = carry(before, after, corners, side)
+                if corners is None:
+                    return
             return align(photo, corners, 2, side)
 
     def wait(self):
