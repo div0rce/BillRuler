@@ -87,6 +87,9 @@ def align(photo, corners, passes):
         # Track there and back. A spot that was really found returns to its start.
         good = (ok & returned).ravel() > 0
         good &= np.linalg.norm((back - spots)[:,0], axis=1) < 1
+        # Skip the part of the bill that is outside the photo.
+        seen = cv.perspectiveTransform(spots, M)[:,0]
+        good &= ((seen > 4) & (seen < np.float32(gray.shape[::-1]) - 4)).all(1)
         if good.sum() < 40:
             return
         before, after = spots[good][:,0], moved[good][:,0]
@@ -98,9 +101,10 @@ def align(photo, corners, passes):
         for i, corner in enumerate(flat_frame):
             offset = np.abs(before - corner) / FLAT
             near = np.exp(-((offset / (.35, .64)) ** 2).sum(1))
-            # The whole-bill guess joins as four faint spots. It only matters when the
-            # print around this corner is covered.
-            fit, miss = soft_affine(np.r_[before, flat_frame], np.r_[after, guess], np.r_[near, np.full(4, .3)])
+            # The whole-bill guess joins as four faint spots. They count for more when the
+            # print around this corner is covered or outside the photo.
+            faint = max(.3, 20 - near.sum())
+            fit, miss = soft_affine(np.r_[before, flat_frame], np.r_[after, guess], np.r_[near, np.full(4, faint)])
             corners[i] = corner @ fit[:2] + fit[2]
             used |= (offset < .5).all(1) & (miss[:-4] < 3)
         last, corners = corners, cv.perspectiveTransform(np.float32(corners)[None], M)[0]
@@ -128,9 +132,30 @@ def soft_affine(before, after, trust):
     return fit, miss
 
 
-def locate(photo, previous):
+def carry(before, photo, corners):
+    """Move the corners along with the bill's motion since the last frame."""
+    M = cv.getPerspectiveTransform(flat_frame, np.float32(corners))
+    start = cv.perspectiveTransform(spots[::3], M)
+    start = start[((start > 4) & (start < np.float32(photo.shape[1::-1]) - 4)).all((1, 2))]
+    if len(start) < 12:
+        return corners
+    a, b = (cv.cvtColor(frame, cv.COLOR_BGR2GRAY) for frame in (before, photo))
+    end, ok, _ = cv.calcOpticalFlowPyrLK(a, b, start, None, winSize=(21,21), maxLevel=4)
+    ok = ok.ravel() > 0
+    if ok.sum() < 12 or np.linalg.norm(end - start, axis=2)[ok].max() < .5:
+        return corners  # nothing moved
+    H, mask = cv.findHomography(start[ok], end[ok], cv.RANSAC, 3)
+    if H is None or mask.sum() < .4 * ok.sum():
+        return corners
+    return cv.perspectiveTransform(corners[None], H)[0]
+
+
+def locate(photo, previous, before=None):
     """detect() for video: follow the bill from the last frame, search only if lost."""
-    found = align(photo, previous[1], 2) if previous else None
+    found = None
+    if previous:
+        corners = previous[1] if before is None else carry(before, photo, previous[1])
+        found = align(photo, corners, 2)
     return found if found and found[2] >= .32 else detect(photo, strict=True)
 
 
@@ -430,7 +455,7 @@ def run(path):
             scale = min(1, 800 / max(raw.shape[:2]))
             before, old = photo, result
             photo = cv.resize(raw, (0,0), fx=scale, fy=scale, interpolation=cv.INTER_LINEAR)
-            found = locate(photo, result)
+            found = locate(photo, result, before)
             misses = 0 if found and found[2] >= .32 else misses + 1
             # One bad frame must not move the outline. Wait for 10 before giving up.
             if not misses or misses > 10:
