@@ -38,3 +38,6 @@ Show the bill flat. Tilt is zero when it faces the camera straight on.
 Distance is from the camera to the bill center. EPnP and iterative refinement
 use the four detected corners. Space freezes the corrected image for inspection.
 Points still need to lie on the bill plane.
+
+Press B with a clear bill to lock overhead framing. Press B again to return to
+the camera. Moving outside the original frame can leave black borders.

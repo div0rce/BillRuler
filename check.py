@@ -29,7 +29,8 @@ for angle in (0, 30, 45):
     print(angle, reading)
     assert np.allclose(reading, (angle,16), atol=.1)
 
-from bill import ref, render, objects
+from bill import ref, render, objects, overhead
+locked = None
 scene = np.full((600,800), 150, np.uint8)
 scene[300:561,93:707] = cv.resize(ref,(614,261))
 cv.rectangle(scene,(200,40),(540,250),20,-1)
@@ -42,7 +43,20 @@ for angle in (0, 25, 45):
     box, length, width = next(objects(photo,result))
     print(angle, length, width)
     assert np.allclose([length,width],[3.4,2.1],rtol=.05)
-    assert render(photo,result,True,list(box[:2]), [(box,length,width)])[0].shape == photo.shape
+    if locked is None:
+        locked = overhead(photo, result[0])
+    assert locked is not None
+    view, _ = render(photo,result,locked,[], [])
+    rows, cols = np.where((view[:,:,0] < 35) & (view[:,:,1] < 35) & (view[:,:,2] < 35) & (view[:,:,0] > 10) & (np.indices(view.shape[:2])[0] < 255))
+    if angle == 0:
+        card_center = [cols.mean(), rows.mean()]
+    assert np.linalg.norm(np.array([cols.mean(), rows.mean()])-card_center) < 4
+    green = np.where((view[:,:,1] > 200) & (view[:,:,0] < 90))
+    center = np.array([green[1].mean(), green[0].mean()])
+    if angle == 0:
+        origin = center
+    assert np.linalg.norm(center-origin) < 1
+    assert np.array_equal(render(photo,result,None,[],[])[0][0], photo[0])
 
 from bill import stabilize, smooth_boxes, bill_plane
 tracked = result

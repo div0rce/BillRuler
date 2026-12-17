@@ -121,17 +121,27 @@ def follow(before, after, old, new, boxes, clicks):
     return predicted, [] if any(p is None for p in tracked) else tracked
 
 
-def render(photo, result, top, clicks, boxes):
-    if not result:
-        return photo.copy(), "Show the full front of a flat $1 bill"
-    H, bill, support = result
+def overhead(photo, H):
+    # Fit the visible plane once when B is pressed, then lock the framing.
     h, w = photo.shape[:2]
     frame = np.float32([[[0,0],[w,0],[w,h],[0,h]]])
-    if top and np.all(frame[0] @ H[2,:2] + H[2,2] > 0):
-        plane = cv.perspectiveTransform(frame, H)[0]
-        scale = min([w,h] / np.ptp(plane, axis=0))
-        x, y = [w/2,h/2] - scale * (plane.max(0) + plane.min(0))/2
-        projection = np.array([[scale,0,x],[0,scale,y],[0,0,1]])
+    depth = frame[0] @ H[2,:2] + H[2,2]
+    if depth.min() <= 0 <= depth.max():
+        return None
+    plane = cv.perspectiveTransform(frame, H)[0]
+    scale = min([w,h] / np.ptp(plane, axis=0))
+    x, y = [w/2,h/2] - scale * (plane.max(0) + plane.min(0))/2
+    return np.array([[scale,0,x],[0,scale,y],[0,0,1]])
+
+
+def render(photo, result, top, clicks, boxes):
+    if not result or (top is not None and result[2] < .32):
+        view = photo.copy() if top is None else np.zeros_like(photo)
+        return view, "Show the full front of a flat $1 bill"
+    H, bill, support = result
+    h, w = photo.shape[:2]
+    if top is not None:
+        projection = top
         view = cv.warpPerspective(photo, projection @ H, (w,h))
     else:
         projection = np.linalg.inv(H)
@@ -176,9 +186,10 @@ def run(path):
             sys.exit("Cannot read photo")
     title = "BillRuler | Space: pause/resume   B: overhead   R: reset   Q: quit"
     clicks = []
-    top = frozen = False
+    top = None
+    frozen = False
     def click(event, x, y, flags, data):
-        if event == cv.EVENT_LBUTTONDOWN and result and result[2] >= .32 and not top and y < photo.shape[0]:
+        if event == cv.EVENT_LBUTTONDOWN and result and result[2] >= .32 and top is None and y < photo.shape[0]:
             if len(clicks) == 2:
                 clicks.clear()
             clicks.append(cv.perspectiveTransform(np.float32([[[x,y]]]), result[0])[0,0])
@@ -194,7 +205,7 @@ def run(path):
                     sys.exit("No camera frames received")
             scale = min(1, 800 / max(raw.shape[:2]))
             before, old = photo, result
-            photo = cv.resize(raw, (0,0), fx=scale, fy=scale)
+            photo = cv.resize(raw, (0,0), fx=scale, fy=scale, interpolation=cv.INTER_AREA if camera else cv.INTER_LINEAR)
             result = stabilize(result, detect(photo))
             if result and result[2] >= .32:
                 predicted, clicks = follow(before, photo, old, result, boxes, clicks)
@@ -207,7 +218,7 @@ def run(path):
                 boxes = []
                 clicks.clear()
         view, label = render(photo, result, top, clicks, boxes)
-        if top:
+        if top is not None:
             label = "B: return to click   " + label
         view = cv.copyMakeBorder(view,0,38,0,0,cv.BORDER_CONSTANT)
         cv.putText(view,label,(8,len(view)-12),0,min(.55,view.shape[1]/750),(255,255,255),1,cv.LINE_AA)
@@ -218,7 +229,7 @@ def run(path):
         if key == 32:
             frozen = not frozen
         if key == ord("b"):
-            top = not top
+            top = overhead(photo, result[0]) if top is None and result and result[2] >= .32 else None
         if key == ord("r"):
             clicks.clear()
     if camera:
