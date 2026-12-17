@@ -41,7 +41,7 @@ Open `Webcam.command` to use the first camera named iPhone on this Mac, or run
 `.venv/bin/python bill.py camera` for the default one. Lay the bill (either side
 up) or card on the same flat surface as the object, then click two points. The four charts at the bottom show
 the steps of the method with live numbers, and `D` hides them (`charts.py`). `Webcam.command` is also a
-watchdog: it starts the app again when it crashes, when it freezes, and when a code file is saved.
+watchdog: it starts the app again when it crashes, when it freezes, and when a code file was saved (as soon as you click the window).
 
 Press **G** for the guided demo. It says what to do, checks that it happened and moves on.
 [DEMO.md](DEMO.md) has the same steps with what to say.

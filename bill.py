@@ -27,6 +27,14 @@ from tracker import bill_plane, extract, ref, size, stabilize
 LEFT, RIGHT = (63234, 2, 65361), (63235, 3, 65363)  # arrow keys on a Mac, then on Linux
 
 
+def in_front():
+    """Is this window the one in use? Starting again would pull you out of a full-screen video."""
+    if sys.platform != "darwin":
+        return True
+    front = subprocess.run("lsappinfo info -only pid $(lsappinfo front)", shell=True, capture_output=True, text=True)
+    return front.stdout.strip() == f'"pid"={os.getpid()}'
+
+
 def saved_change(started):
     """True if our code was saved after we started and every file still parses."""
     files = list(Path(__file__).parent.glob("*.py"))
@@ -144,10 +152,10 @@ def run(path):
             # Enough photos. Compare the methods in their own program, so this window keeps running.
             subprocess.Popen([sys.executable, str(Path(__file__).with_name("compare.py")), str(live.album)])
             live.album, guide.photos_done = None, True
-        # Reload with the new code whenever one of our files is saved.
+        # Reload when one of our files was saved, but wait until this window is in use.
         if camera and begin - checked > .5:
             checked = begin
-            if saved_change(started):
+            if saved_change(started) and in_front():
                 quit_app(live, 3)  # Webcam.command starts the new version
         key = cv.waitKeyEx(max(1, int(1000 * (begin + 1/60 - time.time()))))
         if key in (27, ord("q")) or live.now and cv.getWindowProperty(title, cv.WND_PROP_VISIBLE) < 1:
