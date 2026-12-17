@@ -1,31 +1,39 @@
+"""Calibrate the webcam with a checkerboard, then report the bill's tilt and distance."""
 from pathlib import Path
 import cv2 as cv
 import numpy as np
 
+# The 9 x 6 inner corners of the checkerboard, measured in squares.
 grid = np.zeros((54, 3), np.float32)
 grid[:, :2] = np.mgrid[:9, :6].T.reshape(-1, 2)
 profile = Path(__file__).with_name("camera.npz")
 
 
 def calibrate(views, resolution):
+    """Checkerboard corners from many views -> (pixel error, K, lens distortion)."""
     return cv.calibrateCamera([grid] * len(views), views, resolution, None, None,
                               flags=cv.CALIB_FIX_K3)[:3]
 
 
 def pose(corners, size, K):
+    """Four bill corners in pixels -> (tilt in degrees, distance in inches), or None."""
     # Center the model so translation points to the middle of the bill.
     xyz = np.float64([[-1,-1,0], [1,-1,0], [1,1,0], [-1,1,0]]) * [*size, 0] / 2
+    # EPnP gives a first answer, then Levenberg-Marquardt refines it.
     ok, r, t = cv.solvePnP(xyz, corners, K, None, flags=cv.SOLVEPNP_EPNP)
     if not ok or t[2, 0] <= 0:
         return
     r, t = cv.solvePnPRefineLM(xyz, corners, K, None, r, t)
+    # Draw the corners back with that pose. Reject it if any misses by 5 pixels.
     projected = cv.projectPoints(xyz, r, t, K, None)[0][:, 0]
     if t[2, 0] > 0 and np.max(np.linalg.norm(projected - corners, axis=1)) < 5:
+        # Tilt is the angle between the bill's normal and the camera's axis.
         normal_z = cv.Rodrigues(r)[0][2, 2]
         return np.degrees(np.arccos(min(1, abs(normal_z)))), cv.norm(t)
 
 
 def experiment():
+    """Webcam loop: capture 10 checkerboard views, then show live tilt and distance."""
     from bill import detect, size, sys
     camera = cv.VideoCapture(0)
     views = []
@@ -39,6 +47,7 @@ def experiment():
         resolution = (800, round(800 * h / w))
         frame = cv.resize(raw, resolution)
         if K is None and profile.exists():
+            # Reuse a saved calibration only for the same camera resolution.
             with np.load(profile) as saved:
                 if tuple(saved["shape"]) == (h, w):
                     K, distortion = saved["K"], saved["distortion"]
@@ -73,6 +82,7 @@ def experiment():
             if not found:
                 message = "Board missing - show all squares and press C"
                 continue
+            # Near-identical views teach the calibration nothing new.
             if any(np.mean(np.linalg.norm(points - v, axis=2)) < 15 for v in views):
                 message = "Change board angle or position and press C"
                 continue

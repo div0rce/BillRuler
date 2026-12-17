@@ -1,5 +1,6 @@
 from bill import cv, np, detect, measure
 
+# The real ruler photo: three known lengths, and a crop with no bill in it.
 photo = cv.imread("ruler.jpg")
 result = detect(cv.resize(photo, (800, 800)))
 assert result is not None
@@ -16,6 +17,7 @@ print("Within 5%:", (np.array(errors) <= 5).sum(axis=0))
 from pose import grid, calibrate, pose
 from bill import size
 
+# Calibration and EPnP recover a made-up camera and known tilts.
 K = np.array([[750.,0,400],[0,750,300],[0,0,1]])
 views = [cv.projectPoints(grid, np.array([.06*i, .25*(-1)**i, .03*i]),
                           np.array([-4., -2., 15+i/3]), K, None)[0] for i in range(-5,5)]
@@ -30,6 +32,7 @@ for angle in (0, 30, 45):
     assert np.allclose(reading, (angle,16), atol=.1)
 
 from bill import ref, render, objects, overhead
+# A drawn 3.4 x 2.1 inch card is measured correctly at 0, 25 and 45 degrees.
 locked = None
 scene = np.full((600,800), 150, np.uint8)
 scene[300:561,93:707] = cv.resize(ref,(614,261))
@@ -59,6 +62,7 @@ for angle in (0, 25, 45):
     assert np.array_equal(render(photo,result,None,[],[])[0][0], photo[0])
 
 from bill import stabilize, smooth_boxes, bill_plane
+# Smoothing removes jitter, but a real jump goes straight through.
 tracked = result
 positions = []
 for dx in [2, -2] * 10:
@@ -79,6 +83,7 @@ assert np.max(abs(stable[0]-box)) < .01 and 0 < stable[1]-length < .01
 assert not list(smooth_boxes(old, []))
 
 from bill import follow
+# A clicked line follows the card as it slides.
 def card(x):
     frame = scene.copy()
     frame[:280] = 150
@@ -101,6 +106,7 @@ for x in [*range(220, 321, 20), *range(321, 331)]:
 assert follow(before, card(900), old, old, boxes, clicks) == ([], [])
 
 from bill import reacquire
+# The line survives a partly covered card and is found again after a jump.
 covered = card(350)
 cv.rectangle(covered, (300,0),(750,80),(100,100,100),-1)
 _, line = follow(before, covered, old, old, boxes, clicks)
@@ -112,6 +118,7 @@ assert np.allclose(np.array(line)-clicks, [-1.7,0], atol=.03)
 assert not reacquire(boxes, returned*2, clicks)
 
 from bill import extract, remember, relocate
+# Remembered features find the line again after the object turns 15 degrees.
 for color, shape in [((100,100,100),'circle'), ((10,40,150),'triangle'), ((150,90,0),'square')]:
     image = np.full((300,500,3),220,np.uint8)
     if shape == 'circle':

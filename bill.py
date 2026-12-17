@@ -1,11 +1,14 @@
+"""Find a $1 bill with SIFT, then measure anything lying flat beside it."""
 import sys
 import time
 from pathlib import Path
 import cv2 as cv
 import numpy as np
 
+# A US bill is always 6.14 x 2.61 inches. That known size is our ruler.
 size = np.float32([6.14, 2.61])
 bill_plane = np.float32([[0,0],[1,0],[1,1],[0,1]]) * size
+# Find SIFT keypoints on a clean scan once, and store where each sits in inches.
 ref = cv.imread(str(Path(__file__).with_name("dollar.jpg")), 0)
 sift = cv.SIFT_create(nfeatures=2000)
 keys, features = sift.detectAndCompute(cv.resize(ref, (800, 340)), None)
@@ -13,22 +16,27 @@ inches = np.float32([k.pt for k in keys]) * size / [800, 340]
 
 
 def extract(photo):
+    """Photo -> SIFT keypoints and their 128-number descriptors."""
     return sift.detectAndCompute(cv.cvtColor(photo, cv.COLOR_BGR2GRAY), None)
 
 
 def detect(photo, frame=None):
+    """Photo -> (pixel-to-inch homography, bill corners in pixels, support), or None."""
     points, desc = frame or extract(photo)
     if len(points) < 8:
         return
+    # Ratio test: keep a match only if it clearly beats the second best one.
     pairs = cv.BFMatcher().knnMatch(desc, features, k=2)
     good = [a for a, b in pairs if a.distance < 0.75 * b.distance]
     if len(good) < 8:
         return
     pixels = np.float32([points[m.queryIdx].pt for m in good])
     world = inches[[m.trainIdx for m in good]]
+    # RANSAC fits inches -> pixels while ignoring wrong matches (over 4 pixels off).
     H, mask = cv.findHomography(world, pixels, cv.RANSAC, 4)
     if H is None or mask.sum() < 8:
         return
+    # Reject impossible shapes, tiny bills, and matches bunched in one spot.
     corners = cv.perspectiveTransform(bill_plane[None], H)[0]
     if cv.isContourConvex(corners):
         support = cv.contourArea(cv.convexHull(world[mask.ravel() > 0].astype("f"))) / size.prod()
@@ -37,17 +45,21 @@ def detect(photo, frame=None):
 
 
 def measure(detection, clicks):
+    """Two pixel clicks -> inches with tilt corrected, and inches from a single scale."""
     inverse, corners = detection[:2]
     a, b = cv.perspectiveTransform(np.float32([clicks]), inverse)[0]
+    # Baseline: assume every pixel is worth the same as along the bill's top edge.
     baseline = cv.norm(np.subtract(*clicks).astype(float)) * size[0] / cv.norm(corners[1] - corners[0])
     return cv.norm(a - b), baseline
 
 
 def objects(photo, result):
+    """Yield (corners in inches, length, width) of rectangles lying beside the bill."""
     H, bill = result[:2]
     gray = cv.cvtColor(photo, cv.COLOR_BGR2GRAY)
     edges = cv.Canny(cv.GaussianBlur(gray, (5, 5), 0), 40, 110)
     contours, hierarchy = cv.findContours(cv.dilate(edges, None), cv.RETR_CCOMP, cv.CHAIN_APPROX_SIMPLE)
+    # Skip holes, specks, shapes cut off by the photo edge, and the bill itself.
     for i, c in enumerate(contours):
         if hierarchy[0,i,3] >= 0 or cv.contourArea(c) < 1200:
             continue
@@ -56,6 +68,7 @@ def objects(photo, result):
             continue
         if cv.intersectConvexConvex(cv.convexHull(c).astype("f"), bill)[0] > 0:
             continue
+        # Flatten the outline to inches, then keep it if it nearly fills its box.
         flat = cv.perspectiveTransform(c.astype("f"), H)
         rect = cv.minAreaRect(flat)
         long, short = sorted(rect[1], reverse=True)
@@ -64,6 +77,7 @@ def objects(photo, result):
 
 
 def stabilize(previous, current):
+    """Smooth small jitter in the bill corners, but follow big moves at once."""
     if not previous or not current or min(previous[2], current[2]) < .32:
         return current
     corners = current[1]
@@ -75,6 +89,7 @@ def stabilize(previous, current):
 
 
 def smooth_boxes(previous, current):
+    """Average each rectangle with its match from the last frame."""
     remaining = list(previous)
     for box, length, width in current:
         for i, (old, a, b) in enumerate(remaining):
@@ -91,6 +106,7 @@ def smooth_boxes(previous, current):
 
 
 def remember(frame, H, clicks, shape):
+    """Save the SIFT features near a clicked line so it can be found again later."""
     if len(clicks) != 2:
         return
     keys, desc = frame
@@ -103,6 +119,7 @@ def remember(frame, H, clicks, shape):
 
 
 def relocate(memory, frame, H):
+    """Find a remembered line in a new frame. Returns both ends in inches, or []."""
     reference, descriptors, ends = memory
     keys, desc = frame
     pairs = cv.BFMatcher().knnMatch(descriptors, desc, k=2)
@@ -111,6 +128,7 @@ def relocate(memory, frame, H):
         return []
     src = reference[[m.queryIdx for m in matches]]
     dst = np.float32([keys[m.trainIdx].pt for m in matches])
+    # Rotation, shift and scale only. Reject it if the support is too small or narrow.
     transform, mask = cv.estimateAffinePartial2D(src, dst, ransacReprojThreshold=3)
     if transform is None or mask.sum() < 4:
         return []
@@ -121,6 +139,7 @@ def relocate(memory, frame, H):
 
 
 def follow(before, after, old, new, boxes, clicks):
+    """Move boxes and clicks from one frame to the next with optical flow."""
     # Track rectangle corners so even clicks on a blank interior move with it.
     points = [p for box, _, _ in boxes for p in box] + clicks
     if not points:
@@ -128,6 +147,7 @@ def follow(before, after, old, new, boxes, clicks):
     pixels = cv.perspectiveTransform(np.float32(points)[:, None], np.linalg.inv(old[0]))
     a, b = (cv.cvtColor(frame, cv.COLOR_BGR2GRAY) for frame in (before, after))
     moved, ok, error = cv.calcOpticalFlowPyrLK(a, b, pixels, None)
+    # Track forward then backward. A good point returns to where it started.
     back, returned, _ = cv.calcOpticalFlowPyrLK(b, a, moved, None)
     valid = (ok & returned).ravel().astype(bool) & (error.ravel() < 25)
     valid &= np.linalg.norm((back - pixels)[:, 0], axis=1) < 1.5
@@ -157,6 +177,7 @@ def follow(before, after, old, new, boxes, clicks):
 
 
 def reacquire(previous, current, clicks):
+    """Recover a lost line from the rectangle it was drawn on."""
     # Only reattach to a unique nearby rectangle of the same size.
     for box, length, width in previous:
         if not all(cv.pointPolygonTest(box, tuple(p), True) >= -.1 for p in clicks):
@@ -174,6 +195,7 @@ def reacquire(previous, current, clicks):
 
 
 def overhead(photo, H):
+    """Inches -> screen matrix for a straight-down view that fits the whole photo."""
     # Fit the visible plane once when B is pressed, then lock the framing.
     h, w = photo.shape[:2]
     frame = np.float32([[[0,0],[w,0],[w,h],[0,h]]])
@@ -187,6 +209,7 @@ def overhead(photo, H):
 
 
 def render(photo, result, top, clicks, boxes):
+    """Draw the bill, boxes and line. Returns the picture and the status text."""
     if not result or (top is not None and result[2] < .32):
         view = photo.copy() if top is None else np.zeros_like(photo)
         return view, "Show the full front of a flat $1 bill"
@@ -221,6 +244,7 @@ def render(photo, result, top, clicks, boxes):
 
 
 def run(path):
+    """Main loop: read a frame, find the bill, track the clicks, draw, handle keys."""
     camera = None
     if path in ("iphone", "camera"):
         if path == "iphone":
@@ -257,6 +281,7 @@ def run(path):
     photo = result = None
     boxes = []
     while True:
+        # 1. Get a frame and find the bill in it.
         if photo is None or (camera and not frozen):
             if camera:
                 ok, raw = camera.read()
@@ -269,6 +294,7 @@ def run(path):
             result = stabilize(result, detect(photo, frame))
             if clicks and saved is None:
                 saved = before, old, boxes
+            # 2. Carry the boxes and the clicked line over from the last frame.
             tracked = []
             if result and result[2] >= .32:
                 source = saved or (before, old, boxes)
@@ -288,6 +314,7 @@ def run(path):
             if not lost:
                 clicks = tracked
                 saved = None
+        # 3. Draw. A lost line stays gray where it was last seen.
         view, label = render(photo, result, top, clicks if not lost else [], boxes if automatic else [])
         if lost:
             projection = top if top is not None else np.linalg.inv(saved[1][0])
@@ -299,6 +326,7 @@ def run(path):
         view = cv.copyMakeBorder(view,0,38,0,0,cv.BORDER_CONSTANT)
         cv.putText(view,label,(8,len(view)-12),0,min(.55,view.shape[1]/750),(255,255,255),1,cv.LINE_AA)
         cv.imshow(title, view)
+        # 4. Keys.
         key = cv.waitKey(1 if camera and not frozen else 15)
         if key in (27, ord("q")) or cv.getWindowProperty(title, cv.WND_PROP_VISIBLE) < 1:
             break
