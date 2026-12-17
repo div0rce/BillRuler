@@ -3,14 +3,14 @@ from pathlib import Path
 import cv2 as cv
 import numpy as np
 
-# A US bill is always 6.14 x 2.61 inches. That known size is our ruler.
-size = np.float32([6.14, 2.61])
+# A US bill is always 155.96 x 66.29 mm. That known size is our ruler.
+size = np.float32([155.96, 66.29])
 bill_plane = np.float32([[0,0],[1,0],[1,1],[0,1]]) * size
-# Find SIFT keypoints on a clean scan once, and store where each sits in inches.
+# Find SIFT keypoints on a clean scan once, and store where each sits in millimeters.
 ref = cv.imread(str(Path(__file__).with_name("dollar.jpg")), 0)
 sift = cv.SIFT_create(nfeatures=2000)
 keys, features = sift.detectAndCompute(cv.resize(ref, (800, 340)), None)
-inches = np.float32([k.pt for k in keys]) * size / [800, 340]
+spots = np.float32([k.pt for k in keys]) * size / [800, 340]
 
 
 def even(gray):
@@ -41,7 +41,7 @@ def extract(photo):
 
 
 def detect_sift(photo):
-    """Photo -> (pixel-to-inch homography, bill corners in pixels, support), or None.
+    """Photo -> (pixel-to-mm homography, bill corners in pixels, support), or None.
 
     SIFT finds the bill anywhere in the photo but only roughly, then align() makes
     it precise. strict gives up if align() can't confirm it. Use locate() for video.
@@ -55,8 +55,8 @@ def detect_sift(photo):
     if len(good) < 8:
         return
     pixels = np.float32([points[m.queryIdx].pt for m in good])
-    world = inches[[m.trainIdx for m in good]]
-    # RANSAC fits inches -> pixels while ignoring wrong matches (over 4 pixels off).
+    world = spots[[m.trainIdx for m in good]]
+    # RANSAC fits mm -> pixels while ignoring wrong matches (over 4 pixels off).
     H, mask = cv.findHomography(world, pixels, cv.RANSAC, 4)
     if H is None or mask.sum() < 8:
         return
@@ -201,5 +201,5 @@ def stabilize(previous, current):
     if shift >= 8:
         return current
     corners = previous[1] + max(.2, shift / 12) * (corners - previous[1])
-    plane = cv.perspectiveTransform(current[1][None], current[0])[0]  # the real corners, in inches
+    plane = cv.perspectiveTransform(current[1][None], current[0])[0]  # the real corners, in mm
     return cv.getPerspectiveTransform(corners, plane), corners, *current[2:]

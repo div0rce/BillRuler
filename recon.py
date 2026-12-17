@@ -2,7 +2,7 @@
 
 Every method answers the same question, "how far away is this pixel?", in its
 own unknown units. The bill has a known size, so it converts those units to
-inches. Unlike the homography, none of this assumes the object is flat.
+millimeters. Unlike the homography, none of this assumes the object is flat.
 """
 import tempfile
 from functools import lru_cache
@@ -17,7 +17,7 @@ MODEL = Path(__file__).with_name("models") / "model.onnx"
 
 
 class Scene:
-    """One photo's 3D reconstruction, expressed in inches relative to the bill."""
+    """One photo's 3D reconstruction, in millimeters relative to the bill."""
 
     def __init__(self, name, K, depth_at, pixels, distortion=None):
         self.name = name
@@ -33,26 +33,26 @@ class Scene:
         rays = cv.undistortPoints(pixels, self.K, self.distortion)[:, 0]
         return np.c_[rays, np.ones(len(rays))] * self.depth_at(pixels[:, 0])[:, None]
 
-    def align(self, pixel_to_inch):
+    def align(self, pixel_to_mm):
         """Find the scale, rotation and shift that put the bill where it belongs."""
         # A grid over the bill, so one bad depth cannot decide the scale.
         # It stays inside the edge, where depth maps blur into the table.
         x, y = np.meshgrid(np.linspace(.08, .92, 13), np.linspace(.12, .88, 7))
         world = np.c_[x.ravel(), y.ravel()] * size
-        pixels = cv.perspectiveTransform(world[None], np.linalg.inv(pixel_to_inch))[0]
+        pixels = cv.perspectiveTransform(world[None], np.linalg.inv(pixel_to_mm))[0]
         self.scale, self.R, self.t = similarity(self.lift(pixels), np.c_[world, 0 * world[:, 0]])
         # RMS distance between the aligned 3D bill and a perfect flat bill.
-        self.error = np.sqrt(np.mean(np.sum((self.inches(pixels)[:, :2] - world) ** 2, axis=1)
-                                     + self.inches(pixels)[:, 2] ** 2))
+        self.error = np.sqrt(np.mean(np.sum((self.mm(pixels)[:, :2] - world) ** 2, axis=1)
+                                     + self.mm(pixels)[:, 2] ** 2))
         return self
 
-    def inches(self, pixels):
-        """Pixels -> (x, y, z) in inches. The bill is z = 0 and up is positive."""
+    def mm(self, pixels):
+        """Pixels -> (x, y, z) in mm. The bill is z = 0 and up is positive."""
         moved = self.scale * self.lift(pixels) @ self.R.T + self.t
         return moved * [1, 1, -1]  # bill x is right and y is down, so z points down
 
     def length(self, clicks):
-        a, b = self.inches(clicks)
+        a, b = self.mm(clicks)
         return np.linalg.norm(a - b)
 
     def flat_error(self, clicks):
@@ -61,14 +61,14 @@ class Scene:
         Similar triangles: a point at height h under a camera at height c looks
         c / (c - h) times too big when you pretend it lies on the table.
         """
-        camera = -self.t[2]  # the camera is the origin, so t is its place in inches
+        camera = -self.t[2]  # the camera is the origin, so t is its place in mm
         # Nothing can be below the table. A negative height is only the network's error.
-        height = np.maximum(self.inches(clicks)[:, 2], 0)
+        height = np.maximum(self.mm(clicks)[:, 2], 0)
         return np.max(height / np.maximum(camera - height, 1e-6))
 
 
 def choose(homography, scenes, clicks, tolerance=.05):
-    """Pick the reading to trust. Returns (inches, source, predicted flat error).
+    """Pick the reading to trust. Returns (mm, source, predicted flat error).
 
     The homography is the most precise method while its flat assumption holds, so
     keep it until 3D predicts that it misses the project's 5% target. Every 3D

@@ -2,7 +2,7 @@
 
 Each corner has two paper edges beside it. We cut a thin strip of the photo across each
 edge, average the strips over time, find the straight line where gray paper turns into
-orange wood, and cross the two lines. The result is kept as a small shift in inches that
+orange wood, and cross the two lines. The result is kept as a small shift in mm that
 rides on the steady print corners, so when an edge is hidden the last shift still holds.
 """
 import cv2 as cv
@@ -61,7 +61,7 @@ def cross(first, second):
 
 
 class PaperCorners:
-    """Remembers how far the paper corners sit from the printed ones, in inches."""
+    """Remembers how far the paper corners sit from the printed ones, in mm."""
 
     def __init__(self):
         self.turn = 0                     # which corner to measure next
@@ -71,8 +71,8 @@ class PaperCorners:
         self.shift = np.zeros((4, 2), "f")
 
     def update(self, photo, result):
-        """Frame and bill -> the four paper corners in inches."""
-        to_inches, corners = result[:2]
+        """Frame and bill -> the four paper corners in mm."""
+        to_mm, corners = result[:2]
         strips, grids = cut_strips(photo, np.float64(corners))
         for k in range(8):
             # A hand over the edge does not look like the average, so it is left out.
@@ -91,7 +91,7 @@ class PaperCorners:
         target = np.zeros(2)
         if np.linalg.norm(paper - corners[i]) < 12:
             trust = np.clip((min(a, b) - WEAK) / (CLEAR - WEAK), 0, 1)
-            target = trust * (cv.perspectiveTransform(np.float32([[paper]]), to_inches)[0, 0] - bill_plane[i])
+            target = trust * (cv.perspectiveTransform(np.float32([[paper]]), to_mm)[0, 0] - bill_plane[i])
         # Glide toward the new value, so nothing can hop.
         self.shift[i] += .25 * (target - self.shift[i])
         return bill_plane + self.shift

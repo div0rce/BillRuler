@@ -17,17 +17,17 @@ from tracker import Shape, align, bill_plane, carry, extract, ref, size, stabili
 
 
 def measure(detection, clicks):
-    """Two pixel clicks -> inches with tilt corrected, and inches from a single scale."""
+    """Two pixel clicks -> mm with tilt corrected, and mm from a single scale."""
     inverse, corners = detection[:2]
     a, b = cv.perspectiveTransform(np.float32([clicks]), inverse)[0]
-    top = cv.norm(np.subtract(*cv.perspectiveTransform(corners[None,:2], inverse)[0]))  # its length in inches
+    top = cv.norm(np.subtract(*cv.perspectiveTransform(corners[None,:2], inverse)[0]))  # its length in mm
     # Baseline: assume every pixel is worth the same as along the bill's top edge.
     baseline = cv.norm(np.subtract(*clicks).astype(float)) * top / cv.norm(corners[1] - corners[0])
     return cv.norm(a - b), baseline
 
 
 def objects(photo, result):
-    """Yield (corners in inches, length, width) of rectangles lying beside the bill."""
+    """Yield (corners in mm, length, width) of rectangles lying beside the bill."""
     H, bill = result[:2]
     gray = cv.cvtColor(photo, cv.COLOR_BGR2GRAY)
     edges = cv.Canny(cv.GaussianBlur(gray, (5, 5), 0), 40, 110)
@@ -41,7 +41,7 @@ def objects(photo, result):
             continue
         if cv.intersectConvexConvex(cv.convexHull(c).astype("f"), bill)[0] > 0:
             continue
-        # Flatten the outline to inches, then keep it if it nearly fills its box.
+        # Flatten the outline to mm, then keep it if it nearly fills its box.
         flat = cv.perspectiveTransform(c.astype("f"), H)
         rect = cv.minAreaRect(flat)
         long, short = sorted(rect[1], reverse=True)
@@ -57,7 +57,7 @@ def smooth_boxes(previous, current):
             # minAreaRect can change which corner comes first.
             start = np.linalg.norm(box - old[0], axis=1).argmin()
             aligned = np.roll(box, -start, axis=0)
-            if np.linalg.norm(aligned - old, axis=1).max() < .18:
+            if np.linalg.norm(aligned - old, axis=1).max() < 4.5:
                 remaining.pop(i)
                 box = old + .22 * (aligned - old)
                 length = a + .22 * (length - a)
@@ -80,7 +80,7 @@ def remember(frame, H, clicks, shape):
 
 
 def relocate(memory, frame, H):
-    """Find a remembered line in a new frame. Returns both ends in inches, or []."""
+    """Find a remembered line in a new frame. Returns both ends in mm, or []."""
     reference, descriptors, ends = memory
     keys, desc = frame
     pairs = cv.BFMatcher().knnMatch(descriptors, desc, k=2)
@@ -120,7 +120,7 @@ def follow(before, after, old, new, boxes, clicks):
         good = valid[section]
         if good.sum() < 2:
             continue
-        transform, mask = cv.estimateAffinePartial2D(box[good], coords[section][good], ransacReprojThreshold=.08)
+        transform, mask = cv.estimateAffinePartial2D(box[good], coords[section][good], ransacReprojThreshold=2)
         if transform is None or mask.sum() < min(3, good.sum()):
             continue
         # A flat rigid object keeps its size in bill coordinates.
@@ -132,7 +132,7 @@ def follow(before, after, old, new, boxes, clicks):
         shifted = np.float32((box - box.mean(0)) @ rotation.T + center)
         predicted.append((shifted, length, width))
         for j, point in enumerate(clicks):
-            if cv.pointPolygonTest(box, tuple(point), True) >= -.06:
+            if cv.pointPolygonTest(box, tuple(point), True) >= -1.5:
                 tracked[j] = np.float32(rotation @ (point - box.mean(0)) + center)
     return predicted, [] if any(p is None for p in tracked) else tracked
 
@@ -141,7 +141,7 @@ def reacquire(previous, current, clicks):
     """Recover a lost line from the rectangle it was drawn on."""
     # Only reattach to a unique nearby rectangle of the same size.
     for box, length, width in previous:
-        if not all(cv.pointPolygonTest(box, tuple(p), True) >= -.1 for p in clicks):
+        if not all(cv.pointPolygonTest(box, tuple(p), True) >= -2.5 for p in clicks):
             continue
         matches = [b for b, l, w in current if abs(l-length) < .08*length
                    and abs(w-width) < .08*width and cv.norm(b.mean(0)-box.mean(0)) < length]

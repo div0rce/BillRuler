@@ -1,15 +1,15 @@
-"""Find a bank-size card by its shape alone. Every such card is 3.370 x 2.125 inches (ISO 7810 ID-1)."""
+"""Find a bank-size card by its shape alone. Every such card is 85.60 x 53.98 mm (ISO 7810 ID-1)."""
 import cv2 as cv
 import numpy as np
 
-CARD = np.float32([3.370, 2.125])
+CARD = np.float32([85.60, 53.98])
 card_plane = np.float32([[0,0],[1,0],[1,1],[0,1]]) * CARD
 # Focal lengths a phone camera can have, in picture widths: from wide (.5) to zoomed in (1.5).
 FOCALS = np.arange(.5, 1.5, .05)
 
 
 def find_card(photo):
-    """Photo -> (pixel-to-inch homography, four sharp corners in pixels), or None."""
+    """Photo -> (pixel-to-mm homography, four sharp corners in pixels), or None."""
     h, w = photo.shape[:2]
     best, least = None, .07
     gray = cv.GaussianBlur(cv.cvtColor(photo, cv.COLOR_BGR2GRAY), (5, 5), 0)

@@ -8,7 +8,7 @@ assert detect(photo[760:]) is None  # ruler only
 ticks = [(57, 533), (287, 530), (517, 527), (749, 525)]  # 0, 5, 10, 15 cm
 errors = []
 for i, end in enumerate(ticks[1:], 1):
-    lengths = np.array(measure(result, [ticks[0], end])) * 2.54
+    lengths = np.array(measure(result, [ticks[0], end])) / 10
     print(f"{5*i} cm: corrected {lengths[0]:.2f}, baseline {lengths[1]:.2f}")
     errors.append(abs(lengths / (5*i) - 1) * 100)
 print("Median error (%) corrected, baseline:", np.median(errors, axis=0))
@@ -26,13 +26,13 @@ assert error < .01 and np.allclose(estimated, K, atol=.1)
 xyz = np.float64([[0,0], [1,0], [1,1], [0,1]]) * size - size/2
 for angle in (0, 30, 45):
     corners = cv.projectPoints(np.c_[xyz, np.zeros(4)], np.array([np.radians(angle),0.,0.]),
-                               np.array([0.,0.,16.]), K, None)[0][:,0]
+                               np.array([0.,0.,400.]), K, None)[0][:,0]
     reading = pose(corners, size, estimated)
     print(angle, reading)
-    assert np.allclose(reading, (angle,16), atol=.1)
+    assert np.allclose(reading, (angle,400), atol=.5)
 
 from bill import ref, render, objects, framing, overhead
-# A drawn 3.4 x 2.1 inch card is measured correctly at 0, 25 and 45 degrees.
+# A drawn 86 x 53 mm card is measured correctly at 0, 25 and 45 degrees.
 locked = None
 scene = np.full((600,800), 150, np.uint8)
 scene[300:561,93:707] = cv.resize(ref,(614,261))
@@ -45,7 +45,7 @@ for angle in (0, 25, 45):
     assert result and result[2] >= .32
     box, length, width = next(objects(photo,result))
     print(angle, length, width)
-    assert np.allclose([length,width],[3.4,2.1],rtol=.05)
+    assert np.allclose([length,width],[86.4,53.3],rtol=.05)
     if locked is None:
         locked = overhead(framing(photo.shape, result), (800, 600))
     assert locked is not None
@@ -70,16 +70,16 @@ for dx in [2, -2] * 10:
     sample = cv.getPerspectiveTransform(corners, bill_plane), corners, .6
     tracked = stabilize(tracked, sample)
     positions.append(tracked[1][0,0])
-    assert np.allclose(cv.perspectiveTransform(tracked[1][None], tracked[0])[0], bill_plane, atol=.001)
+    assert np.allclose(cv.perspectiveTransform(tracked[1][None], tracked[0])[0], bill_plane, atol=.03)
 print("Corner jitter (pixels):", 2, "->", np.std(positions))
 assert np.std(positions) < .6
 jump = (result[0], result[1]+30, .6)
 assert stabilize(tracked, jump) is jump
 assert stabilize(tracked, None) is None
 old = [(box, length, width)]
-new = [(np.roll(box, 2, axis=0)+.04, length+.04, width)]
+new = [(np.roll(box, 2, axis=0)+1, length+1, width)]
 stable = next(smooth_boxes(old, new))
-assert np.max(abs(stable[0]-box)) < .01 and 0 < stable[1]-length < .01
+assert np.max(abs(stable[0]-box)) < .25 and 0 < stable[1]-length < .25
 assert not list(smooth_boxes(old, []))
 
 from bill import follow
@@ -111,10 +111,10 @@ covered = card(350)
 cv.rectangle(covered, (300,0),(750,80),(100,100,100),-1)
 _, line = follow(before, covered, old, old, boxes, clicks)
 assert len(line) == 2
-assert np.allclose(np.array(line)-clicks, [.2,0], atol=.02)
+assert np.allclose(np.array(line)-clicks, [5.1,0], atol=.5)
 returned = list(objects(card(160), old))
 line = reacquire(boxes, returned, clicks)
-assert np.allclose(np.array(line)-clicks, [-1.7,0], atol=.03)
+assert np.allclose(np.array(line)-clicks, [-43.2,0], atol=.8)
 assert not reacquire(boxes, returned*2, clicks)
 
 from bill import extract, remember, relocate
@@ -151,9 +151,9 @@ for side in scans:
     got = find(desk)
     assert got[3] == side and np.abs(got[1] - seen).max() < 2, side
     assert find_card(desk) is None, "a bill is not a card"
-# A real camera (focal length 800 pixels) tilted 35 degrees, 10 inches away.
+# A real camera (focal length 800 pixels) tilted 35 degrees, 250 mm away.
 t = np.radians(35)
-H = np.array([[800,0,400],[0,800,300],[0,0,1]]) @ [[1,0,-CARD[0]/2], [0,np.cos(t),-CARD[1]/2], [0,np.sin(t),10]]
+H = np.array([[800,0,400],[0,800,300],[0,0,1]]) @ [[1,0,-CARD[0]/2], [0,np.cos(t),-CARD[1]/2], [0,np.sin(t),250]]
 truth = cv.perspectiveTransform(np.float32([[[0,0],[CARD[0],0],CARD,[0,CARD[1]]]]), H)[0]
 desk = np.full((600,800,3), (70,110,150), np.uint8)
 cv.fillConvexPoly(desk, np.int32(truth.round()), (200,200,200), cv.LINE_AA)

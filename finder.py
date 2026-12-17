@@ -80,7 +80,7 @@ def corner_shift(before, after):
 
 
 def find(photo, sides=tuple(scans)):
-    """Photo -> (pixel-to-inch homography, corners, support, side), or None if not sure."""
+    """Photo -> (pixel-to-mm homography, corners, support, side), or None if not sure."""
     seen = describe(cv.cvtColor(photo, cv.COLOR_BGR2GRAY))
     # Rough outline. Try the three sides and turns with the most matches.
     rough, most = None, 11

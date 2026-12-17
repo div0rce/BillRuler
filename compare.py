@@ -55,11 +55,11 @@ def load(path, longest=1200):
 
 
 def readings(bill, scenes, clicks):
-    """One row per method: name, inches, height of both ends, bill fit error."""
+    """One row per method: name, length, height of both ends, bill fit error."""
     homography, baseline = measure(bill, clicks)
     rows = [("Single scale", baseline, None, None), ("Homography", homography, None, None)]
     for scene in scenes:
-        rows.append((scene.name, scene.length(clicks), scene.inches(clicks)[:, 2], scene.error))
+        rows.append((scene.name, scene.length(clicks), scene.mm(clicks)[:, 2], scene.error))
     return rows
 
 
@@ -80,7 +80,7 @@ class View:
             return
         # Sample each 3D point's color from the photo once.
         at = np.clip(found.pixels.round().astype(int), 0, np.array(self.photo.shape[1::-1]) - 1)
-        self.clouds[found] = found.inches(found.pixels), self.photo[at[:, 1], at[:, 0]]
+        self.clouds[found] = found.mm(found.pixels), self.photo[at[:, 1], at[:, 0]]
         self.scenes.append(found)  # last, because the window thread reads this list
 
     def project(self, points, center, span):
@@ -100,7 +100,7 @@ class View:
         scene = self.scenes[min(self.shown, len(self.scenes) - 1)]
         points, colors = self.clouds[scene]
         center = np.median(points, axis=0)
-        span = max(4, np.percentile(np.linalg.norm(points - center, axis=1), 90) * 2)
+        span = max(100, np.percentile(np.linalg.norm(points - center, axis=1), 90) * 2)
         spots, near = self.project(points, center, span)
         order = np.argsort(near)  # far points first, so near ones cover them
         spots = spots[order].round().astype(int)
@@ -120,7 +120,7 @@ class View:
             panel[gaps] = (total[gaps] / count[gaps][:, None]).astype(np.uint8)
             drawn[gaps] = 1
         if self.clicks:
-            ends = self.project(scene.inches(self.clicks), center, span)[0].round().astype(int)
+            ends = self.project(scene.mm(self.clicks), center, span)[0].round().astype(int)
             cv.line(panel, ends[0], ends[-1], ORANGE, 3, cv.LINE_AA)
             for end in ends:
                 cv.circle(panel, end, 6, (255, 255, 255), -1, cv.LINE_AA)
@@ -145,20 +145,20 @@ class View:
         y = 28
         if len(self.clicks) == 2:
             rows = readings(self.bill, self.scenes, self.clicks)
-            inches, source, miss = choose(rows[1][1], self.scenes, self.clicks)
-            write(table, f"{inches:.2f} in", (14, 38), WHITE, 34, 700)
+            length, source, miss = choose(rows[1][1], self.scenes, self.clicks)
+            write(table, f"{length:.1f} mm", (14, 38), WHITE, 34, 700)
             write(table, verdict(source, miss), (270, 32), (255, 255, 255))
             y = 68
             longest = max(row[1] for row in rows)
-            for i, (name, inches, height, error) in enumerate(rows):
+            for i, (name, length, height, error) in enumerate(rows):
                 color = COLORS[i % len(COLORS)]
                 write(table, name, (14, y), color)
-                write(table, f"{inches:6.2f} in   {inches * 2.54:6.2f} cm", (270, y), (255, 255, 255))
-                cv.rectangle(table, (530, y - 12), (530 + int(260 * inches / longest), y), color, -1)
+                write(table, f"{length:6.1f} mm", (270, y), (255, 255, 255))
+                cv.rectangle(table, (530, y - 12), (530 + int(260 * length / longest), y), color, -1)
                 if height is None:
                     write(table, "assumes flat", (830, y), (120, 120, 120))
                 else:
-                    write(table, f"above table {height[0]:.1f}, {height[1]:.1f} in    bill fit {error:.2f} in", (830, y), (190, 190, 190))
+                    write(table, f"above table {height[0]:.0f}, {height[1]:.0f} mm    bill fit {error:.1f} mm", (830, y), (190, 190, 190))
                 y += 26
         else:
             write(table, "Click two points on the photo", (14, y), (255, 255, 255))
@@ -245,10 +245,10 @@ def main():
         return show(view, photos, name, vggt_path)
     solve(view, photos, name, vggt_path)
     if len(view.clicks) == 2:
-        inches, source, miss = choose(measure(bill, view.clicks)[0], view.scenes, view.clicks)
-        print(f"Answer: {inches:.2f} in. {verdict(source, miss)}")
-        for method, inches, height, error in readings(bill, view.scenes, view.clicks):
-            print(f"{method:24} {inches:6.2f} in")
+        length, source, miss = choose(measure(bill, view.clicks)[0], view.scenes, view.clicks)
+        print(f"Answer: {length:.1f} mm. {verdict(source, miss)}")
+        for method, length, height, error in readings(bill, view.scenes, view.clicks):
+            print(f"{method:24} {length:6.1f} mm")
     for method, note in view.notes.items():
         print(f"{method}: {note}")
     if not cv.imwrite(args.save, view.draw()):

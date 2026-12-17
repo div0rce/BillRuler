@@ -18,20 +18,20 @@ def likeness(lab, look):
 
 def learn(photo, H, clicks):
     """Save the color and outline of the object under a line. None if it blends into the desk."""
-    if len(clicks) != 2 or not .5 < cv.norm(clicks[1]-clicks[0]) < 8:
+    if len(clicks) != 2 or not 12 < cv.norm(clicks[1]-clicks[0]) < 200:
         return
-    # Top view at 30 pixels per inch with the line level in the middle.
+    # Top view at 1.2 pixels per mm with the line level in the middle.
     length = cv.norm(clicks[1] - clicks[0])
     x, y = (clicks[1] - clicks[0]) / length
-    half = int(10*length + 15) // 2 * 3
-    view = np.diag([30.,30.,1.]) @ [[x,y,0],[-y,x,0],[0,0,1]]
+    half = int(.4*length + 15) // 2 * 3
+    view = np.diag([1.2,1.2,1.]) @ [[x,y,0],[-y,x,0],[0,0,1]]
     view[:2,2] = half - .5 - view[:2,:2] @ (clicks[0] + clicks[1]) / 2
     lab = cv.warpPerspective(cv.cvtColor(photo, cv.COLOR_BGR2Lab), view @ H, (2*half,2*half), borderMode=cv.BORDER_REPLICATE)
-    def band(inches):
-        area, end = np.zeros(lab.shape[:2], np.uint8), int(15*length)
-        return cv.line(area, (half-end,half), (half+end,half), 1, int(30*inches)) > 0
-    thing = np.median(lab[band(.1)], axis=0)
-    desk = np.median(lab[band(max(1.2,.6*length)) & ~band(max(.9,.4*length))], axis=0)
+    def band(mm):
+        area, end = np.zeros(lab.shape[:2], np.uint8), int(.6*length)
+        return cv.line(area, (half-end,half), (half+end,half), 1, int(1.2*mm)) > 0
+    thing = np.median(lab[band(2.5)], axis=0)
+    desk = np.median(lab[band(max(30,.6*length)) & ~band(max(23,.4*length))], axis=0)
     # Metal turns brighter or darker as it rotates, so use brightness only if the color is the same.
     for weight in np.float64([[.2,1,1], [1,1,1]]):
         if cv.norm((thing-desk) * weight) > 7:
@@ -41,8 +41,8 @@ def learn(photo, H, clicks):
     look = thing, desk, weight
     outline = likeness(lab, look)
     # Keep only what touches the line, plus a rim of desk so a bigger object does not match.
-    _, parts = cv.connectedComponents(np.uint8((outline > .5) & band(max(1,.5*length))))
-    shape = np.uint8(np.isin(parts, np.setdiff1d(parts[band(.1)], 0)))
+    _, parts = cv.connectedComponents(np.uint8((outline > .5) & band(max(25,.5*length))))
+    shape = np.uint8(np.isin(parts, np.setdiff1d(parts[band(2.5)], 0)))
     if shape.sum() < 90:
         return
     rim = cv.dilate(shape, cv.getStructuringElement(cv.MORPH_ELLIPSE, (13,13)))
@@ -64,12 +64,12 @@ def compare_shape(seen, shape, rim, angle):
 
 
 def search(memory, photo, H, near=None):
-    """Find a learned object anywhere, or only near a line. Best first: [(score, ends in inches)]."""
+    """Find a learned object anywhere, or only near a line. Best first: [(score, ends in mm)]."""
     shape, rim, look, length = memory
     n = len(shape)
     # With H the scale is known, so a flat object can only shift and turn in this top view.
-    # ponytail: covers 10 inches around the bill, raise 600/300 if the camera sees more desk.
-    view = np.array([[30,0,300-15*size[0]], [0,30,300-15*size[1]], [0,0,1]])
+    # ponytail: covers 250 mm around the bill, raise 600/300 if the camera sees more desk.
+    view = np.array([[1.2,0,300-.6*size[0]], [0,1.2,300-.6*size[1]], [0,0,1]])
     lab = cv.warpPerspective(cv.cvtColor(photo, cv.COLOR_BGR2Lab), view @ H, (600,600), borderValue=look[1].tolist())
     seen = likeness(lab, look)
     if near is None:
@@ -87,7 +87,7 @@ def search(memory, photo, H, near=None):
         for _ in range(3):
             x, y = cv.minMaxLoc(best)[3]
             starts.append((3*x, 3*y, 12*maps[:,y,x].argmax()))
-            cv.circle(best, (x,y), int(max(4,2.5*length)), -1, -1)
+            cv.circle(best, (x,y), int(max(4,.1*length)), -1, -1)
     else:
         x, y = view[:2,:2] @ (near[0]+near[1])/2 + view[:2,2] - n/2 + .5
         starts = [(int(x), int(y), np.degrees(np.arctan2(*(near[1]-near[0])[::-1])))]
@@ -103,7 +103,7 @@ def search(memory, photo, H, near=None):
                 _, score, _, spot = cv.minMaxLoc(compare_shape(area, shape, rim, middle+step))
                 pick = max(pick, (score, middle+step, spot))
         score, angle, spot = pick
-        center = (np.add(spot, (left,top)) + n/2 - .5 - view[:2,2]) / 30
+        center = (np.add(spot, (left,top)) + n/2 - .5 - view[:2,2]) / 1.2
         t = np.radians(angle)
         arm = np.array([np.cos(t),np.sin(t)]) * length/2
         found.append((score, [np.float32(center-arm), np.float32(center+arm)]))
@@ -117,7 +117,7 @@ def recheck(memory, photo, H, line):
         score, ends = search(memory, photo, H, line)[0]
         if score > .35:
             # Optical flow slips on shiny things. Snap back only if it is clearly off.
-            return ends if np.linalg.norm(np.subtract(ends, line), axis=1).max() > .2 else line
+            return ends if np.linalg.norm(np.subtract(ends, line), axis=1).max() > 5 else line
     found = search(memory, photo, H)
     # Staying lost is better than measuring the wrong thing: it must be good and unique.
     if found and found[0][0] > .6 and found[0][0] - found[1][0] > .06:

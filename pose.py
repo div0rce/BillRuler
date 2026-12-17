@@ -16,7 +16,7 @@ def calibrate(views, resolution):
 
 
 def pose(corners, size, K):
-    """Four bill corners in pixels -> (tilt in degrees, distance in inches), or None."""
+    """Four bill corners in pixels -> (tilt in degrees, distance in mm), or None."""
     # Center the model so translation points to the middle of the bill.
     xyz = np.float64([[-1,-1,0], [1,-1,0], [1,1,0], [-1,1,0]]) * [*size, 0] / 2
     # EPnP gives a first answer, then Levenberg-Marquardt refines it.
@@ -64,7 +64,7 @@ def experiment():
                 label = "Pose uncertain - flatten bill or move closer"
                 if estimate:
                     tilt, distance = estimate
-                    label = f"Tilt {tilt:.1f} deg    Camera to center {distance:.1f} in    Space: measure"
+                    label = f"Tilt {tilt:.1f} deg    Camera to center {distance:.0f} mm    Space: measure"
         cv.rectangle(view, (0, 0), (800, 36), (20, 20, 20), -1)
         cv.putText(view, label, (10, 25), 0, .62, (255, 255, 255), 1, cv.LINE_AA)
         cv.imshow("Webcam", view)

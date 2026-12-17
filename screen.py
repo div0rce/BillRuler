@@ -1,6 +1,6 @@
 """Everything you see: one window with the camera, an overhead view and a 3D view.
 
-All three are the same table seen through a different 3x3 matrix (inches -> pixels).
+All three are the same table seen through a different 3x3 matrix (mm -> pixels).
 No depth is guessed. The 3D view only needs the ruler, so it runs live.
 """
 import cv2 as cv
@@ -13,7 +13,7 @@ BACK = (8, 8, 8)
 GREEN, ORANGE, WHITE, GRAY = (110, 225, 90), (50, 140, 255), (245, 245, 245), (150, 150, 150)
 GAP, BAR = 6, 76  # pixels between the pictures, and the height of the bottom bar
 FOCAL = 1.2  # focal length of the phone in picture widths, measured from the card
-REACH = 13  # show the table this many inches around the ruler
+REACH = 330  # show the table this many mm around the ruler
 NAMES = {"dollar": "$1 bill", "dollar_back": "$1 bill (back)", "hundred": "$100 bill",
          "hundred_back": "$100 bill (back)", "card": "Card"}
 VIEWS = {"camera": "Camera", "overhead": "Overhead", "table": "3D"}
@@ -29,7 +29,7 @@ def write(image, text, at, color=WHITE, size=16, weight=400):
 
 
 def framing(shape, result):
-    """Which part of the table to show: middle x, middle y, inches across, turn."""
+    """Which part of the table to show: middle x, middle y, mm across, turn."""
     H, corners = result[:2]
     h, w = shape[:2]
     middle = corners.mean(0)
@@ -63,7 +63,7 @@ def glide(old, new):
 
 
 def overhead(frame, size):
-    """Inches -> pixels, looking straight down."""
+    """Millimeters -> pixels, looking straight down."""
     x, y, across, turn = frame
     c, s = np.cos(turn), np.sin(turn)
     scale = size[0] / across
@@ -82,7 +82,7 @@ def orbit(frame, size, yaw, pitch, zoom):
 
 
 def phone(shape, H):
-    """Where the phone is, in inches on the table, and the four corners of its picture."""
+    """Where the phone is, in mm on the table, and the four corners of its picture."""
     h, w = shape[:2]
     K = np.array([[FOCAL * w, 0, w / 2], [0, FOCAL * w, h / 2], [0, 0, 1]])
     # A flat table seen by a camera is K [r1 r2 t]. Undo K and the scale to get the pose.
@@ -96,7 +96,7 @@ def phone(shape, H):
 
 
 def project(P, points):
-    """3D inches -> pixels."""
+    """3D mm -> pixels."""
     spots = P @ np.c_[np.float64(points), np.ones(len(points))].T
     return (spots[:2] / spots[2]).T
 
@@ -114,7 +114,7 @@ def flat_view(photo, result, matrix, size, fade=False, view=None):
     X, Y, depth = (H[:, :1] * x.ravel() + H[:, 1:2] * y.ravel() + H[:, 2:]).astype(np.float32)
     home = H @ [*corners.mean(0), 1]
     far = np.hypot(X / depth - home[0] / home[2], Y / depth - home[1] / home[2])
-    keep = np.where(depth * home[2] > 0, np.clip((REACH + 3 - far) / (4 if fade else .1), 0, 1), 0)
+    keep = np.where(depth * home[2] > 0, np.clip((REACH + 75 - far) / (100 if fade else 2), 0, 1), 0)
     keep = cv.resize(np.uint8(keep * 255).reshape(x.shape), (w, h))
     move = matrix @ H
     top = cv.warpPerspective(photo, move, size, flags=cv.INTER_AREA if size[0] < w else cv.INTER_LINEAR)
@@ -137,7 +137,7 @@ def render(photo, result, matrix, clicks, boxes, outline=bill_plane, view=None):
     line(view, place(outline), GREEN, 2, True)
     for box, length, width in boxes:
         line(view, place(box), (0, 220, 255), 2, True)
-        tag(view, f"{length:.2f} x {width:.2f}", place(box).mean(0))
+        tag(view, f"{length:.0f} x {width:.0f} mm", place(box).mean(0))
     if not clicks:
         return view, None
     ends = place(clicks)
@@ -147,9 +147,9 @@ def render(photo, result, matrix, clicks, boxes, outline=bill_plane, view=None):
         cv.circle(view, end.round().astype(int), 4, ORANGE, -1, cv.LINE_AA)
     if len(clicks) < 2:
         return view, None
-    inches = cv.norm(clicks[1] - clicks[0])
-    tag(view, f"{inches:.2f} in", ends.mean(0) - [0, 22])
-    return view, inches
+    length = cv.norm(clicks[1] - clicks[0])
+    tag(view, f"{length:.1f} mm", ends.mean(0) - [0, 22])
+    return view, length
 
 
 def tag(view, text, at):
@@ -190,7 +190,7 @@ class Screen:
         if self.spin and not self.drag:
             self.yaw += .008
         shown = clicks if lost is None else []
-        camera, inches = render(photo, result, None, shown, boxes, outline)
+        camera, length = render(photo, result, None, shown, boxes, outline)
         if lost is not None:
             # A lost line stays gray where it was last seen.
             line(camera, cv.perspectiveTransform(np.float32([clicks]), np.linalg.inv(lost))[0], (170, 170, 170), 3)
@@ -216,7 +216,7 @@ class Screen:
             write(view, VIEWS[name], (12, 24), (0, 0, 0), 15, 700)
             write(view, VIEWS[name], (11, 23), WHITE, 15, 700)
             canvas[y:y+h, x:x+w] = self.last[name] = view
-        self.bar(canvas[photo.shape[0]:], result, inches, clicks, lost, status)
+        self.bar(canvas[photo.shape[0]:], result, length, clicks, lost, status)
         if self.help:
             self.keys(canvas)
         return canvas
@@ -227,9 +227,9 @@ class Screen:
         matrix = self.matrices["table"] = P[:, [0, 1, 3]]  # the table is z = 0, so that column drops out
         view = np.full((size[1], size[0], 3), (20, 18, 16), np.uint8)
         x, y = self.frame[:2].round()
-        for i in range(-20, 21, 2):
-            line(view, project(P, [[x + i, y - 20, 0], [x + i, y + 20, 0]]), (44, 40, 36))
-            line(view, project(P, [[x - 20, y + i, 0], [x + 20, y + i, 0]]), (44, 40, 36))
+        for i in range(-500, 501, 50):
+            line(view, project(P, [[x + i, y - 500, 0], [x + i, y + 500, 0]]), (44, 40, 36))
+            line(view, project(P, [[x - 500, y + i, 0], [x + 500, y + i, 0]]), (44, 40, 36))
         view = flat_view(photo, result, matrix, size, True, view)
         view, _ = render(photo, result, matrix, clicks, boxes, outline, view)
         spot, corners = phone(photo.shape, result[0])
@@ -240,13 +240,13 @@ class Screen:
         ruler = cv.perspectiveTransform(result[1].mean(0)[None, None], result[0])[0, 0]
         line(view, [tip, project(P, [[*ruler, 0]])[0]], (110, 90, 60))
         away = np.linalg.norm(spot - [*ruler, 0])
-        write(view, f"Phone {away:.0f} in away", (11, size[1] - 12), (235, 190, 120), 14, 600)
+        write(view, f"Phone {away / 10:.0f} cm away", (11, size[1] - 12), (235, 190, 120), 14, 600)
         return view
 
-    def bar(self, bar, result, inches, clicks, lost, status):
-        if inches:
-            end = write(bar, f"{inches:.2f} in", (14, 50), WHITE, 40, 700)[0]
-            write(bar, f"{inches * 2.54:.2f} cm", (end + 16, 49), GRAY, 22)
+    def bar(self, bar, result, length, clicks, lost, status):
+        if length:
+            end = write(bar, f"{length:.1f} mm", (14, 50), WHITE, 40, 700)[0]
+            write(bar, f"{length / 1000:.4f} m", (end + 16, 49), GRAY, 22)
         elif lost is not None:
             write(bar, "Line lost. Put the object back or press R", (14, 46), GRAY, 22)
         elif result:
@@ -276,7 +276,7 @@ class Screen:
         return None, None
 
     def mouse(self, event, x, y, flags):
-        """Handle turning and switching views. Returns the clicked spot in inches, if any."""
+        """Handle turning and switching views. Returns the clicked spot in mm, if any."""
         name, spot = self.find(x, y)
         big = name == self.order[0]
         if event == cv.EVENT_MOUSEWHEEL and name == "table":
@@ -286,7 +286,7 @@ class Screen:
         elif event == cv.EVENT_LBUTTONDOWN and name and not big:
             self.enlarge(name)
         elif event == cv.EVENT_LBUTTONDOWN and big and name in self.matrices:
-            return self.inches(name, spot)
+            return self.spot(name, spot)
         elif event == cv.EVENT_MOUSEMOVE and self.drag:
             if self.moved or np.hypot(x - self.drag[0], y - self.drag[1]) > 4:
                 self.yaw += (x - self.drag[0]) * -.008
@@ -297,8 +297,8 @@ class Screen:
             # A press without a drag is a normal click.
             if not self.moved and name == "table":
                 if big and name in self.matrices:
-                    return self.inches(name, spot)
+                    return self.spot(name, spot)
                 self.enlarge(name)
 
-    def inches(self, name, spot):
-        return cv.perspectiveTransform(np.float32([[spot]]), np.linalg.inv(self.matrices[name]))[0, 0]
+    def spot(self, name, at):
+        return cv.perspectiveTransform(np.float32([[at]]), np.linalg.inv(self.matrices[name]))[0, 0]
