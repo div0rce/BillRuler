@@ -9,7 +9,7 @@ import numpy as np
 from edges import PaperCorners
 from finder import Search, detect
 from recover import learn, recheck
-from tracker import align, bill_plane, carry, extract, ref, size, stabilize
+from tracker import Shape, align, bill_plane, carry, extract, ref, size, stabilize
 
 
 def measure(detection, clicks):
@@ -291,6 +291,7 @@ def run(path):
     misses = 10  # nothing to hold on to yet
     finder = Search()
     paper = PaperCorners()
+    shape = Shape()
     edges = bill_plane
     checked = 0
     started = time.time()
@@ -318,15 +319,18 @@ def run(path):
                 fresh = finder.result(photo)
                 if fresh and fresh[2] >= .32 and (not good or fresh[4].min() > .35 and np.abs(fresh[1] - found[1]).max() > 10):
                     found, good = fresh, True
+                    shape = Shape()
                 moving = good and result and np.abs(found[1] - result[1]).max() > 4
                 if not good or moving or time.time() - checked > 2:
                     finder.start(photo, found if good else None)
                     checked = time.time()
+                if good:
+                    found = shape.hold(found)
             misses = 0 if good else misses + 1
             # One bad frame must not move the outline. Wait for 10 before giving up.
             if good or misses > 10:
                 result = stabilize(result, found)
-            if good and camera:
+            if good and camera and shape.whole:
                 edges = paper.update(photo, result)
             if clicks and saved is None:
                 saved = before, old, boxes

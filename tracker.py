@@ -119,8 +119,11 @@ def align(photo, corners, passes, side):
         return  # spots disagree, so this is not a bill
     if not cv.isContourConvex(corners) or cv.contourArea(corners) < 3500:
         return
+    # Where each print spot is in the photo, blank if it was not found.
+    places = np.full((len(spots), 2), np.nan, "f")
+    places[good] = cv.perspectiveTransform(after[None], M)[0]
     support = cv.contourArea(cv.convexHull(before[used])) / np.prod(FLAT)
-    return cv.getPerspectiveTransform(corners, bill_plane), corners, support, side, shown
+    return cv.getPerspectiveTransform(corners, bill_plane), corners, support, side, shown, places
 
 
 def soft_affine(before, after, trust):
@@ -155,6 +158,36 @@ def carry(before, photo, corners, side):
     if M is None or mask.sum() < .4 * ok.sum():
         return corners
     return cv.transform(corners[None], M)[0]
+
+
+class Shape:
+    """Remembers the bill from when all of it was in view, to place a corner that is now covered."""
+
+    def __init__(self):
+        self.best = None
+        self.whole = False  # is all of the bill in view right now?
+
+    def hold(self, found):
+        """Same result, but covered corners come from memory instead of a guess."""
+        _, corners, support, side, shown, places = found
+        if self.best is None or self.best[0] != side:
+            self.best = side, corners, np.maximum(shown, .3), places
+        _, old_corners, old_shown, old_places = self.best
+        both = np.isfinite(old_places[:,0]) & np.isfinite(places[:,0])
+        if both.sum() >= 30:
+            # How did the spots we still see move since then? The covered corner moved with them.
+            fit, _ = soft_affine(old_places[both], places[both], np.ones(both.sum()))
+            memory = old_corners @ fit[:2] + fit[2]
+            # Trust what we see when a corner shows 90% of its usual print, memory below 65%.
+            trust = np.clip((shown / old_shown - .65) / .25, 0, 1)[:,None]
+            corners = np.float32(memory + trust * (corners - memory))
+        self.whole = (shown > .85 * old_shown).all()
+        if self.whole:
+            self.best = side, corners, np.maximum(shown, .3), places
+        else:
+            # Slowly accept less print, in case the light changed for good.
+            self.best = side, old_corners, np.maximum(old_shown * .995, .3), old_places
+        return cv.getPerspectiveTransform(corners, bill_plane), corners, support, side, shown, places
 
 
 def stabilize(previous, current):
