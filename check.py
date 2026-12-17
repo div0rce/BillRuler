@@ -136,3 +136,28 @@ for color, shape in [((100,100,100),'circle'), ((10,40,150),'triangle'), ((150,9
     moved = cv.warpAffine(image,rotation,(500,300))
     found = relocate(memory,extract(moved),np.eye(3))
     assert len(found)==2 and np.allclose(found,cv.transform(ends[None],rotation)[0],atol=3), (shape,found)
+
+# Every side of both bills, and a blank card, seen at an angle on a plain brown desk.
+from card import CARD, find_card
+from finder import find
+from tracker import scans
+seen = np.float32([[230,180],[560,240],[520,400],[170,320]])
+for side in scans:
+    print_ = cv.imread(side + ".jpg")
+    h, w = print_.shape[:2]
+    M = cv.getPerspectiveTransform(np.float32([[0,0],[w,0],[w,h],[0,h]]), seen)
+    desk = np.full((600,800,3), (70,110,150), np.uint8)
+    cv.warpPerspective(cv.GaussianBlur(print_, (0,0), 1.2), M, (800,600), desk, borderMode=cv.BORDER_TRANSPARENT)
+    got = find(desk)
+    assert got[3] == side and np.abs(got[1] - seen).max() < 2, side
+    assert find_card(desk) is None, "a bill is not a card"
+# A real camera (focal length 800 pixels) tilted 35 degrees, 10 inches away.
+t = np.radians(35)
+H = np.array([[800,0,400],[0,800,300],[0,0,1]]) @ [[1,0,-CARD[0]/2], [0,np.cos(t),-CARD[1]/2], [0,np.sin(t),10]]
+truth = cv.perspectiveTransform(np.float32([[[0,0],[CARD[0],0],CARD,[0,CARD[1]]]]), H)[0]
+desk = np.full((600,800,3), (70,110,150), np.uint8)
+cv.fillConvexPoly(desk, np.int32(truth.round()), (200,200,200), cv.LINE_AA)
+inverse, corners = find_card(desk)
+error = min(np.abs(np.roll(corners, 2*k, axis=0) - truth).max() for k in (0, 1))
+print("card corner error (pixels):", error.round(2))
+assert error < 1.5
