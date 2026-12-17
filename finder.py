@@ -1,0 +1,141 @@
+"""Find the bill anywhere in a photo with XFeat, a small open-source network (Apache 2.0).
+
+Three steps: 1. match the photo to the scan and get a rough outline. 2. flatten the bill with that
+outline and match again. Now each spot may only match nearby, so repeated engraving cannot fool it.
+3. After align(), match once more. If the print is still shifted, the lock is wrong, so return None.
+XFeat: Potje et al., CVPR 2024, github.com/verlab/accelerated_features
+"""
+import threading
+from pathlib import Path
+import cv2 as cv
+import numpy as np
+import onnxruntime as ort
+from tracker import align, carry, detect_sift, flat_frame, ref, soft_affine
+
+options = ort.SessionOptions()
+options.intra_op_num_threads = 2
+net = ort.InferenceSession(str(Path(__file__).with_name("models") / "xfeat.onnx"), options, providers=['CPUExecutionProvider'])
+W, H = 608, 608          # room for the scan at any angle
+BILL = 480, 204          # size of the bill when flattened, same as align()
+
+
+def describe(gray):
+    """Gray image -> up to 1500 keypoints and a 64-number descriptor for each."""
+    h, w = gray.shape
+    # The network needs sides that divide by 32. Pad by repeating the edge.
+    canvas = np.float32(cv.copyMakeBorder(gray, 0, -h % 32, 0, -w % 32, cv.BORDER_REPLICATE)) / 255
+    desc, heat, trust = (x[0] for x in net.run(None, {'gray': canvas[None, None]}))
+    # A keypoint is a local peak of the heat map.
+    heat = heat[0]
+    ys, xs = np.where((heat == cv.dilate(heat, np.ones((5, 5)))) & (heat > .05))
+    inside = (xs < w - 4) & (ys < h - 4)
+    xs, ys = xs[inside], ys[inside]
+    # Descriptors exist once per 8x8 cell, so read between cells.
+    u, v = ((xs + .5) / 8 - .5).astype('f')[None], ((ys + .5) / 8 - .5).astype('f')[None]
+    read = lambda grid: np.stack([cv.remap(c, u, v, cv.INTER_LINEAR, borderMode=cv.BORDER_REPLICATE)[0] for c in grid], 1)
+    best = np.argsort(-heat[ys, xs] * read(trust)[:, 0])[:1500]
+    d = read(desc)[best]
+    return np.float32(np.c_[xs, ys][best]), d / np.linalg.norm(d, axis=1, keepdims=True)
+
+
+def match(a, c, reach=None):
+    """Pairs that pick each other as best match. reach limits how far a spot may move."""
+    alike = a[1] @ c[1].T
+    if reach:
+        alike[np.linalg.norm(a[0][:, None] - c[0][None], axis=2) > reach] = -1
+    to, back = alike.argmax(1), alike.argmax(0)
+    i = np.where((back[to] == np.arange(len(to))) & (alike.max(1) > .7))[0]
+    return a[0][i], c[0][to[i]]
+
+
+scan = cv.resize(ref, BILL, interpolation=cv.INTER_AREA)
+# The network does not understand rotation, so describe the scan at 8 angles, once.
+turns = []
+for angle in range(0, 360, 45):
+    M = cv.getRotationMatrix2D((240, 102), angle, .85)
+    M[:, 2] += [W/2 - 240, H/2 - 102]
+    points, d = describe(cv.warpAffine(scan, M, (W, H), borderValue=128))
+    turns.append((cv.transform(points[None], cv.invertAffineTransform(M))[0], d))
+upright = describe(scan)
+
+
+def flatten(gray, corners):
+    M = cv.getPerspectiveTransform(flat_frame, np.float32(corners))
+    return M, cv.warpPerspective(gray, M, BILL, flags=cv.INTER_LINEAR | cv.WARP_INVERSE_MAP)
+
+
+def corner_shift(before, after):
+    """How far the print near each corner moved. Each corner gets its own fit, as in align()."""
+    out = []
+    for corner in flat_frame:
+        near = np.exp(-(((before - corner) / BILL / (.35, .64)) ** 2).sum(1))
+        fit, _ = soft_affine(before, after, near)
+        out.append(corner @ fit[:2] + fit[2])
+    return np.float32(out)
+
+
+def find(photo):
+    """Photo -> (pixel-to-inch homography, corners, support), or None if not sure."""
+    gray = cv.cvtColor(photo, cv.COLOR_BGR2GRAY)
+    seen = describe(gray)
+    # 1. Rough outline. Try the two turns of the scan with the most matches.
+    rough, most = None, 11
+    pairs = sorted((match(turn, seen) for turn in turns), key=lambda p: -len(p[0]))
+    for a, c in pairs[:2]:
+        if len(a) < 12:
+            continue
+        M, mask = cv.findHomography(a, c, cv.RANSAC, 8, maxIters=500)
+        if M is not None and mask.sum() > most:
+            rough, most = M, mask.sum()
+    if rough is None:
+        return
+    corners = cv.perspectiveTransform(flat_frame[None], rough)[0]
+    # 2. Flatten, match nearby, move each corner.
+    for reach in (80, 40):
+        if not cv.isContourConvex(corners) or cv.contourArea(corners) < 3500:
+            return
+        M, flat = flatten(gray, corners)
+        a, c = match(upright, describe(flat), reach)
+        if len(a) < 40:
+            return
+        corners = cv.perspectiveTransform(corner_shift(a, c)[None], M)[0]
+    found = align(photo, corners, 4)
+    # 3. Still shifted after align()? Then it locked on to the wrong print.
+    if found and leftover(gray, found[1]) < 12:
+        return found
+
+
+def leftover(gray, corners):
+    """Biggest shift still left at a corner, out of 480 pixels of bill length."""
+    a, c = match(upright, describe(flatten(gray, corners)[1]), 40)
+    return np.linalg.norm(corner_shift(a, c) - flat_frame, axis=1).max() if len(a) >= 40 else np.inf
+
+
+def detect(photo):
+    """For single photos: XFeat first, then SIFT if XFeat is not sure."""
+    return find(photo) or detect_sift(photo)
+
+
+class Search:
+    """Runs find() in the background, because it is too slow to run on every frame."""
+
+    def __init__(self):
+        self.thread = self.photo = self.found = None
+
+    def start(self, photo):
+        """Begin a search, unless one is still running."""
+        if self.thread is None:
+            self.photo = photo
+            self.thread = threading.Thread(target=self.work, daemon=True)
+            self.thread.start()
+
+    def work(self):
+        self.found = find(self.photo)
+
+    def result(self, photo):
+        """The finished search moved onto the newest frame, or None."""
+        if self.thread is None or self.thread.is_alive():
+            return
+        self.thread = None
+        if self.found:
+            return align(photo, carry(self.photo, photo, self.found[1]), 2)

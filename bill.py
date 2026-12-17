@@ -1,4 +1,4 @@
-"""Find a $1 bill with SIFT, then measure anything lying flat beside it."""
+"""Find a $1 bill, follow it live, and measure anything lying flat beside it."""
 import os
 import sys
 import threading
@@ -6,6 +6,10 @@ import time
 from pathlib import Path
 import cv2 as cv
 import numpy as np
+from edges import PaperCorners
+from finder import Search, detect
+from tracker import align, bill_plane, carry, extract, ref, size, stabilize
+
 
 def measure(detection, clicks):
     """Two pixel clicks -> inches with tilt corrected, and inches from a single scale."""
@@ -159,7 +163,7 @@ def overhead(photo, H):
     return np.array([[scale,0,x],[0,scale,y],[0,0,1]])
 
 
-def render(photo, result, top, clicks, boxes):
+def render(photo, result, top, clicks, boxes, outline=bill_plane):
     """Draw the bill, boxes and line. Returns the picture and the status text."""
     if not result or (top is not None and result[2] < .32):
         view = photo.copy() if top is None else np.zeros_like(photo)
@@ -180,7 +184,7 @@ def render(photo, result, top, clicks, boxes):
             pos = tuple(pts.mean(0).astype(int))
             cv.putText(view, text, pos, 0, .52, (0,0,0), 4, cv.LINE_AA)
             cv.putText(view, text, pos, 0, .52, color, 1, cv.LINE_AA)
-    draw(bill_plane, (60,230,70), "")
+    draw(outline, (60,230,70), "")
     if support < .32:
         return view, "Weak match - move closer or reduce glare"
     for box, length, width in boxes:
@@ -195,12 +199,13 @@ def render(photo, result, top, clicks, boxes):
 
 
 def saved_change(started):
-    """True if this file was saved since it started and the new code at least parses."""
-    file = Path(__file__)
-    if file.stat().st_mtime == started:
+    """True if our code was saved after we started and every file still parses."""
+    files = list(Path(__file__).parent.glob("*.py"))
+    if max(file.stat().st_mtime for file in files) <= started:
         return False
     try:
-        compile(file.read_text(), str(file), "exec")
+        for file in files:
+            compile(file.read_text(), str(file), "exec")
         return True
     except (SyntaxError, ValueError):
         return False  # half-finished edit, keep the old code running
@@ -280,7 +285,11 @@ def run(path):
     photo = result = None
     boxes = []
     misses = 10  # nothing to hold on to yet
-    started = Path(__file__).stat().st_mtime
+    search = Search()
+    paper = PaperCorners()
+    outline = bill_plane
+    checked = 0
+    started = time.time()
     while True:
         # 1. Get a frame and find the bill in it.
         if photo is None or (camera and not frozen):
@@ -291,11 +300,28 @@ def run(path):
             scale = min(1, 800 / max(raw.shape[:2]))
             before, old = photo, result
             photo = cv.resize(raw, (0,0), fx=scale, fy=scale, interpolation=cv.INTER_LINEAR)
-            found = locate(photo, result, before)
-            misses = 0 if found and found[2] >= .32 else misses + 1
+            found = None
+            if camera is None:
+                found = detect(photo)
+            elif result:
+                # Follow the bill from the last frame.
+                found = align(photo, carry(before, photo, result[1]), 2)
+            good = bool(found and found[2] >= .32)
+            if camera:
+                # Search in the background when lost, and every 2 seconds to double-check.
+                # If the two disagree, the search is right: it looks at the whole photo.
+                fresh = search.result(photo)
+                if fresh and fresh[2] >= .32 and (not good or np.abs(fresh[1] - found[1]).max() > 10):
+                    found, good = fresh, True
+                if not good or time.time() - checked > 2:
+                    search.start(photo)
+                    checked = time.time()
+            misses = 0 if good else misses + 1
             # One bad frame must not move the outline. Wait for 10 before giving up.
-            if not misses or misses > 10:
+            if good or misses > 10:
                 result = stabilize(result, found)
+            if good and camera:
+                outline = paper.update(photo, result)
             if clicks and saved is None:
                 saved = before, old, boxes
             # 2. Carry the boxes and the clicked line over from the last frame.
@@ -319,7 +345,7 @@ def run(path):
                 clicks = tracked
                 saved = None
         # 3. Draw. A lost line stays gray where it was last seen.
-        view, label = render(photo, result, top, clicks if not lost else [], boxes if automatic else [])
+        view, label = render(photo, result, top, clicks if not lost else [], boxes if automatic else [], outline)
         if lost:
             projection = top if top is not None else np.linalg.inv(saved[1][0])
             pts = cv.perspectiveTransform(np.float32([clicks]), projection)[0].astype(int)
@@ -330,9 +356,9 @@ def run(path):
         view = cv.copyMakeBorder(view,0,38,0,0,cv.BORDER_CONSTANT)
         cv.putText(view,label,(8,len(view)-12),0,min(.55,view.shape[1]/750),(255,255,255),1,cv.LINE_AA)
         cv.imshow(title, view)
-        # Reload with the new code whenever this file is saved.
+        # Reload with the new code whenever one of our files is saved.
         if camera and saved_change(started):
-            print("bill.py changed, reloading", flush=True)
+            print("Code changed, reloading", flush=True)
             camera.release()
             os.execv(sys.executable, [sys.executable, *sys.argv])
         # 4. Keys.
