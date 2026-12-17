@@ -157,9 +157,9 @@ def stabilize(previous, current):
         return current
     corners = current[1]
     shift = np.linalg.norm(corners - previous[1], axis=1).max()
-    if shift >= 12:
+    if shift >= 8:
         return current
-    corners = previous[1] + max(.18, shift / 12) * (corners - previous[1])
+    corners = previous[1] + max(.2, shift / 12) * (corners - previous[1])
     return cv.getPerspectiveTransform(corners, bill_plane), corners, current[2]
 
 
