@@ -187,7 +187,9 @@ class Live:
         """Follow the ruler from the last frame, and search in the background when needed."""
         found = None
         if self.where is not None and self.side == "card":
-            card, self.where = follow_card(before, photo, self.where, self.table.home_pixels())
+            repair = time.time() - self.checked > .2  # 5 times a second is enough
+            card, self.where = follow_card(before, photo, self.where, self.table.home_pixels(), repair)
+            self.checked = time.time() if repair else self.checked
             found = card and (*card, 1, "card")
         elif self.where is not None:
             self.where = carry(before, photo, self.where, self.side)

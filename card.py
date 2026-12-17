@@ -5,6 +5,7 @@ import numpy as np
 CARD = np.float32([85.60, 53.98])
 card_plane = np.float32([[0,0],[1,0],[1,1],[0,1]]) * CARD
 # Focal lengths a phone camera can have, in picture widths: from wide (.5) to zoomed in (1.5).
+FOCAL = 1.2  # ours, the same number as in table.py
 FOCALS = np.arange(.5, 1.5, .05)
 
 
@@ -32,23 +33,57 @@ def find_card(photo):
     return best
 
 
-def follow_card(before, photo, last, home):
+def follow_card(before, photo, last, home, repair=True):
     """The card in the next frame. Returns (result or None, corners to start from next time).
 
     home is where the card would be if it still lies at the same place on the table. The other
     guess is that it moved along with its own print. The guess that more real edges agree with
-    wins, and an edge under a hand is taken from the guess.
+    wins, and an edge under a hand is taken from the guess. repair: also fix a wrong shape. A wrong shape counts as one edge less.
     """
     gray = cv.GaussianBlur(cv.cvtColor(photo, cv.COLOR_BGR2GRAY), (5, 5), 0)
     best, most = None, -1
     for guess in (home, slide(before, photo, last), last):
         if guess is not None:
             corners, seen = sharpen(gray, guess, 3)
+            seen -= off_shape(corners, photo) > .06
             if seen > most:
                 best, most = corners, seen
+    if repair and off_shape(best, photo) > .035:
+        best, most = complete(gray, best, most)
     if most < 2 or not cv.isContourConvex(best) or check_shape(best, *photo.shape[1::-1])[1] > .2:
         return None, home if home is not None else last
     return (cv.getPerspectiveTransform(best, card_plane), best), best
+
+
+def off_shape(corners, photo):
+    """How far this is from a real card seen through our phone camera. 0 is perfect."""
+    h, w = photo.shape[:2]
+    return misfit(corners, FOCAL * w, w, h) if cv.isContourConvex(corners) else 9
+
+
+def complete(gray, corners, seen):
+    """Repair an outline with one side in the wrong place, for example because a finger hid it.
+
+    We know how long a card is. So for each side, work out how much of the card lies before it,
+    put the side where the full card ends, and keep it if there are real edges there.
+    """
+    best, most, least = corners, seen, off_shape(corners, gray) - .015
+    for turn in range(4):
+        # Turn the card so that the side we doubt is the right one.
+        turned = np.roll(corners, -turn, axis=0)
+        long, short = CARD if turn % 2 == 0 else CARD[::-1]
+        for part in np.arange(.6, 1.4, .04):  # how much of the length the outline covers
+            plane = np.float32([[0, 0], [part * long, 0], [part * long, short], [0, short]])
+            H = cv.getPerspectiveTransform(plane, turned)
+            full = cv.perspectiveTransform(np.float32([[[0, 0], [long, 0], [long, short], [0, short]]]), H)[0]
+            full = np.roll(full, turn, axis=0)
+            if off_shape(full, gray) > .06:
+                continue
+            fixed, sides = sharpen(gray, full)
+            miss = off_shape(fixed, gray)
+            if miss < .06 and (sides > most or sides == most and miss < least):
+                best, most, least = fixed, sides, miss
+    return best, most
 
 
 def slide(before, photo, corners):
