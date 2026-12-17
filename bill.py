@@ -86,6 +86,47 @@ def smooth_boxes(previous, current):
         yield box, length, width
 
 
+def body(photo, result):
+    # A bright colored body can remain visible when dark ends blend into the desk.
+    mask = cv.inRange(cv.cvtColor(photo, cv.COLOR_BGR2HSV), (35, 58, 95), (150, 255, 255))
+    mask = cv.morphologyEx(mask, cv.MORPH_CLOSE, np.ones((7,7), np.uint8))
+    contours, _ = cv.findContours(mask, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE)
+    candidates = []
+    for c in contours:
+        if cv.contourArea(c) < 600:
+            continue
+        flat = cv.perspectiveTransform(c.astype("f"), result[0])
+        rect = cv.minAreaRect(flat)
+        length, width = sorted(rect[1], reverse=True)
+        if length > 1.8*width and cv.contourArea(flat) > .7*length*width:
+            candidates.append(cv.boxPoints(rect))
+    if len(candidates) == 1:
+        return candidates[0]
+
+
+def attach(box, clicks):
+    if box is None or not clicks:
+        return
+    axis = max(box[1]-box[0], box[2]-box[1], key=cv.norm)
+    length = cv.norm(axis)
+    axis /= length
+    offset = np.float32(clicks) - box.mean(0)
+    if np.max(abs(offset @ axis)) < length:
+        if np.max(abs(offset @ np.array([-axis[1],axis[0]]))) < length*.26:
+            return box, list(clicks)
+
+
+def transfer(anchor, box):
+    if anchor is None or box is None:
+        return []
+    old, points = anchor
+    aligned = min((np.roll(box,i,axis=0) for i in range(4)), key=lambda b: cv.norm(b-old))
+    transform, _ = cv.estimateAffinePartial2D(old, aligned)
+    if transform is None or not .86 < cv.norm(transform[0,:2]) < 1.14:
+        return []
+    return list(cv.transform(np.float32([points]), transform)[0])
+
+
 def follow(before, after, old, new, boxes, clicks):
     # Track rectangle corners so even clicks on a blank interior move with it.
     points = [p for box, _, _ in boxes for p in box] + clicks
@@ -152,7 +193,7 @@ def overhead(photo, H):
     return np.array([[scale,0,x],[0,scale,y],[0,0,1]])
 
 
-def render(photo, result, top, clicks, boxes):
+def render(photo, result, top, clicks, boxes, colored=None):
     if not result or (top is not None and result[2] < .32):
         view = photo.copy() if top is None else np.zeros_like(photo)
         return view, "Show the full front of a flat $1 bill"
@@ -177,6 +218,8 @@ def render(photo, result, top, clicks, boxes):
         return view, "Weak match - move closer or reduce glare"
     for box, length, width in boxes:
         draw(box, (0,235,255), f"{length:.2f} x {width:.2f} in")
+    if colored is not None:
+        draw(colored, (255,185,50), "")
     label = "Bill found   Click two points on the same plane"
     if clicks:
         draw(clicks, (0,110,255), "")
@@ -205,16 +248,18 @@ def run(path):
     title = "BillRuler | Space: pause/resume   B: overhead   R: reset   Q: quit"
     clicks = []
     top = None
+    colored = anchor = None
     frozen = False
     saved = None
     lost = None
     def click(event, x, y, flags, data):
-        nonlocal saved, lost
+        nonlocal saved, lost, anchor
         if event == cv.EVENT_LBUTTONDOWN and result and result[2] >= .32 and top is None and y < photo.shape[0]:
             if lost is not None or len(clicks) == 2:
                 clicks.clear()
             saved = lost = None
             clicks.append(cv.perspectiveTransform(np.float32([[[x,y]]]), result[0])[0,0])
+            anchor = attach(colored, clicks)
     cv.namedWindow(title, cv.WINDOW_AUTOSIZE)
     cv.setMouseCallback(title, click)
     photo = result = None
@@ -232,12 +277,18 @@ def run(path):
             if clicks and saved is None:
                 saved = before, old, boxes
             tracked = []
+            colored = None
             if result and result[2] >= .32:
+                colored = body(photo, result)
                 source = saved or (before, old, boxes)
                 predicted, tracked = follow(source[0], photo, source[1], result, source[2], clicks)
                 boxes = list(smooth_boxes(predicted, objects(photo, result)))
                 if clicks and not tracked:
                     tracked = reacquire(source[2], boxes, clicks)
+                if anchor is not None:
+                    attached = transfer(anchor, colored)
+                    if attached:
+                        tracked = attached
                 for prediction in predicted:
                     center = prediction[0].mean(0)
                     if not any(cv.pointPolygonTest(box, tuple(center), False) >= 0 for box, _, _ in boxes):
@@ -248,11 +299,12 @@ def run(path):
                 lost = lost or monotonic()
                 if monotonic() - lost > 1.5:
                     clicks.clear()
+                    anchor = None
                     saved = lost = None
             else:
                 clicks = tracked
                 saved = lost = None
-        view, label = render(photo, result, top, clicks if lost is None else [], boxes)
+        view, label = render(photo, result, top, clicks if lost is None else [], boxes, colored)
         if lost is not None:
             projection = top if top is not None else np.linalg.inv(saved[1][0])
             pts = cv.perspectiveTransform(np.float32([clicks]), projection)[0].astype(int)
@@ -272,7 +324,7 @@ def run(path):
             top = overhead(photo, result[0]) if top is None and result and result[2] >= .32 else None
         if key == ord("r"):
             clicks.clear()
-            saved = lost = None
+            anchor = saved = lost = None
     if camera:
         camera.release()
     cv.destroyAllWindows()
