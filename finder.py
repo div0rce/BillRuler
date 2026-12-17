@@ -30,6 +30,8 @@ def describe(gray):
     ys, xs = np.where((heat == cv.dilate(heat, np.ones((5, 5)))) & (heat > .05))
     inside = (xs < w - 4) & (ys < h - 4)
     xs, ys = xs[inside], ys[inside]
+    if not len(xs):
+        return np.zeros((0, 2), np.float32), np.zeros((0, 64), np.float32)  # a blank picture
     # Descriptors exist once per 8x8 cell, so read between cells.
     u, v = ((xs + .5) / 8 - .5).astype('f')[None], ((ys + .5) / 8 - .5).astype('f')[None]
     read = lambda grid: np.stack([cv.remap(c, u, v, cv.INTER_LINEAR, borderMode=cv.BORDER_REPLICATE)[0] for c in grid], 1)
@@ -40,6 +42,8 @@ def describe(gray):
 
 def match(a, c, reach=None):
     """Pairs that pick each other as best match. reach limits how far a spot may move."""
+    if not len(a[0]) or not len(c[0]):
+        return a[0][:0], c[0][:0]
     alike = a[1] @ c[1].T
     if reach:
         alike[np.linalg.norm(a[0][:, None] - c[0][None], axis=2) > reach] = -1

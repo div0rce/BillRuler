@@ -169,7 +169,7 @@ class Screen:
         self.frame = None  # part of the table being shown
         self.yaw, self.pitch, self.zoom = .5, .95, 1.
         self.spin, self.help, self.drag, self.moved = True, False, None, False
-        self.places, self.matrices = {}, {}
+        self.places, self.matrices, self.last, self.count = {}, {}, {}, 0
 
     def enlarge(self, name):
         i = self.order.index(name)
@@ -195,7 +195,12 @@ class Screen:
             # A lost line stays gray where it was last seen.
             line(camera, cv.perspectiveTransform(np.float32([clicks]), np.linalg.inv(lost))[0], (170, 170, 170), 3)
         self.matrices = {}
-        for name, (x, y, w, h) in self.places.items():
+        self.count += 1
+        for i, (name, (x, y, w, h)) in enumerate(self.places.items()):
+            if i and (i + self.count) % 2 and self.last.get(name) is not None and self.last[name].shape == (h, w, 3):
+                # The two small views take turns, so each frame draws only one of them.
+                canvas[y:y+h, x:x+w] = self.last[name]
+                continue
             if name == "camera":
                 view = camera if x == 0 else cv.resize(camera, (w, h), interpolation=cv.INTER_AREA)
                 if result:
@@ -210,7 +215,7 @@ class Screen:
                 view = self.table(photo, result, shown, boxes, outline, (w, h))
             write(view, VIEWS[name], (12, 24), (0, 0, 0), 15, 700)
             write(view, VIEWS[name], (11, 23), WHITE, 15, 700)
-            canvas[y:y+h, x:x+w] = view
+            canvas[y:y+h, x:x+w] = self.last[name] = view
         self.bar(canvas[photo.shape[0]:], result, inches, clicks, lost, status)
         if self.help:
             self.keys(canvas)

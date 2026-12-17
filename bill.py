@@ -326,7 +326,8 @@ def run(path):
             if result and result[2] >= .32:
                 source = saved or (before, old, boxes)
                 predicted, tracked = follow(source[0], photo, source[1], result, source[2], clicks)
-                boxes = list(smooth_boxes(predicted, objects(photo, result)))
+                # Looking for boxes takes time, so only do it when they are needed.
+                boxes = list(smooth_boxes(predicted, objects(photo, result))) if automatic or clicks else []
                 if anchor is not None and (not tracked or lost):
                     tracked = relocate(anchor, extract(photo), result[0]) or tracked
                 if clicks and not tracked:
