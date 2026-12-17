@@ -13,8 +13,18 @@ for i, end in enumerate(ticks[1:], 1):
 print("Median error (%) corrected, baseline:", np.median(errors, axis=0))
 print("Within 5%:", (np.array(errors) <= 5).sum(axis=0))
 
-from depth import preview
-pair = preview(photo)
-assert pair.shape == (560, 1120, 3)
-assert np.array_equal(pair[:, :560], cv.resize(photo, (560, 560)))
-assert pair[32:, 560:].std() > 5
+from pose import grid, calibrate, pose
+from bill import size
+
+K = np.array([[750.,0,400],[0,750,300],[0,0,1]])
+views = [cv.projectPoints(grid, np.array([.06*i, .25*(-1)**i, .03*i]),
+                          np.array([-4., -2., 15+i/3]), K, None)[0] for i in range(-5,5)]
+error, estimated, dist = calibrate(views, (800,600))
+assert error < .01 and np.allclose(estimated, K, atol=.1)
+xyz = np.float64([[0,0], [1,0], [1,1], [0,1]]) * size - size/2
+for angle in (0, 30, 45):
+    corners = cv.projectPoints(np.c_[xyz, np.zeros(4)], np.array([np.radians(angle),0.,0.]),
+                               np.array([0.,0.,16.]), K, None)[0][:,0]
+    reading = pose(corners, size, estimated)
+    print(angle, reading)
+    assert np.allclose(reading, (angle,16), atol=.1)
