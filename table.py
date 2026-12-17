@@ -81,6 +81,7 @@ class Table:
         if bill:
             if self.H is None or bill[3:4] != self.side:
                 self.start(plane, now)
+                self.since = now
             else:
                 corners = cv.perspectiveTransform(bill[1][None], self.H)[0]
                 if np.abs(corners - self.corners).max() > 3:
@@ -102,5 +103,5 @@ class Table:
 
     def start(self, plane, now):
         """Begin at a new place: the mm now start at the ruler."""
-        self.moving, self.corners, self.since = False, plane, now
+        self.moving, self.corners = False, plane
         self.spots, self.seeded, self.version = self.spots[:0], 0, now

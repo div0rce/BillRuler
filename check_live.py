@@ -33,7 +33,7 @@ DESK = 700, 560  # mm
 class Block:
     """Stands in for Depth Anything 3: everything below pixel row 420 is a flat block, 60 mm high."""
 
-    def align(self, H):
+    def align(self, H, ruler):
         return self
 
     def mm(self, pixels):

@@ -301,7 +301,7 @@ class Screen:
         return view if view.shape[1] == size[0] else cv.resize(view, size, interpolation=cv.INTER_AREA)
 
     def table(self, now, clicks, size, seconds):
-        """The table in 3D with a grid under it, the phone above it and a lifted bill in the air."""
+        """The table in 3D with a grid under it and the phone above it."""
         if self.spin and not self.drag:
             self.yaw += .008
         wiggle = seconds - FLY

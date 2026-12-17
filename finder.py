@@ -30,6 +30,9 @@ def describe(gray):
     ys, xs = np.where((heat == cv.dilate(heat, np.ones((5, 5)))) & (heat > .05))
     inside = (xs < w - 4) & (ys < h - 4)
     xs, ys = xs[inside], ys[inside]
+    # cv.remap takes at most 32767 spots, and a big sharp photo has more peaks. Keep the strongest.
+    strong = np.argsort(-heat[ys, xs])[:30000]
+    xs, ys = xs[strong], ys[strong]
     if not len(xs):
         return np.zeros((0, 2), np.float32), np.zeros((0, 64), np.float32)  # a blank picture
     # Descriptors exist once per 8x8 cell, so read between cells.

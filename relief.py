@@ -10,7 +10,9 @@ from types import SimpleNamespace
 import cv2 as cv
 import numpy as np
 
+from card import CARD
 from table import pose
+from tracker import size
 
 STEP = 5  # one corner of the surface for every 5th photo pixel
 FAR = 450  # mm from the ruler
@@ -19,7 +21,8 @@ FAR = 450  # mm from the ruler
 def build(photo, result, version):
     """One frame -> points in mm on the table and the triangles between them."""
     from recon import da3  # loaded late, because the network takes a second to open
-    scene = da3([photo], 392).align(result[0])  # the ruler turns the network's units into mm
+    # The ruler turns the network's units into mm.
+    scene = da3([photo], 392).align(result[0], CARD if result[3] == "card" else size)
     h, w = photo.shape[:2]
     u, v = np.meshgrid(np.linspace(0, w - 1, w // STEP), np.linspace(0, h - 1, h // STEP))
     pixels = np.c_[u.ravel(), v.ravel()]
