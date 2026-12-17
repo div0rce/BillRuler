@@ -136,7 +136,11 @@ def colmap(photos):
         database = folder / "database.db"
         # All photos share one camera, which makes its focal length easier to solve.
         pycolmap.extract_features(database, images, camera_mode=pycolmap.CameraMode.SINGLE)
-        pycolmap.match_exhaustive(database)
+        # A table is one big plane. By default COLMAP fits a single homography to it
+        # and throws away matches on anything raised, so ask for several models.
+        verify = pycolmap.TwoViewGeometryOptions()
+        verify.multiple_models = True
+        pycolmap.match_exhaustive(database, verification_options=verify)
         maps = pycolmap.incremental_mapping(database, images, folder)
         # Keep the largest model that contains the photo being measured.
         models = [(m.num_points3D(), m, i) for m in maps.values()
