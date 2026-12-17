@@ -1,7 +1,7 @@
-"""Remember the table itself, so the bill may be lifted off it.
+"""Remember the table itself, so the bill may be covered or moved.
 
-One bill gives one flat surface. While it lies on the table that surface is the table. When a hand
-lifts it, the two are different, so we follow spots on the table and keep the table's own matrix.
+The bill gives the table's matrix while it lies still. While a hand moves it, the bill is not on the
+table, so we use the spots we follow on the table instead. When it lies still again, we trust it again.
 """
 import time
 
@@ -22,22 +22,14 @@ def pose(shape, H):
     return U @ Vt, found[:, 2], K
 
 
-def above(shape, table, bill, plane):
-    """The bill's four corners in the table's 3D frame, in mm. z is negative above the table."""
-    R, t, _ = pose(shape, table)
-    R2, t2, _ = pose(shape, bill)
-    return (np.c_[plane, np.zeros(4)] @ R2.T + t2 - t) @ R
-
-
 class Table:
     def __init__(self):
         self.H = None  # pixel -> mm on the table
         self.spots = np.zeros((0, 2), np.float32)  # spots we follow, in pixels
         self.places = np.zeros((0, 2), np.float32)  # where they are on the table, in mm
-        self.lifted = self.resting = False
-        self.proven = False  # has the bill lain still for 2 seconds? A hand cannot do that.
-        self.corners = None  # where the bill was when we last checked, in mm on the table
-        self.since = self.seeded = 0
+        self.moving = False  # is the ruler being moved over the table right now?
+        self.corners = None  # where the ruler was when it last moved, in mm on the table
+        self.since = self.seeded = 0  # when it last moved, and when we last picked spots
         self.home = self.side = None
         self.version = 0  # changes whenever the mm start from a new place
 
@@ -74,9 +66,13 @@ class Table:
             self.places = cv.perspectiveTransform(spots, self.H)[:, 0]
         self.seeded = time.time()
 
+    def still(self):
+        """Seconds since the ruler last moved."""
+        return 0 if self.moving else time.time() - self.since
+
     def home_pixels(self):
         """Where the ruler would be in this frame if it did not move on the table."""
-        if self.H is not None and self.proven and not self.lifted:
+        if self.H is not None and self.still() > 1:
             return cv.perspectiveTransform(np.float32(self.home)[None], np.linalg.inv(self.H))[0]
 
     def update(self, photo, bill, plane):
@@ -84,39 +80,27 @@ class Table:
         now = time.time()
         if bill:
             if self.H is None or bill[3:4] != self.side:
-                self.rest(photo, bill, plane)
+                self.start(plane, now)
             else:
                 corners = cv.perspectiveTransform(bill[1][None], self.H)[0]
-                if not self.lifted:
-                    # It lay still until now. Did it leave its place on the table?
-                    self.lifted = np.abs(corners - self.home).max() > 8
                 if np.abs(corners - self.corners).max() > 3:
                     self.corners, self.since = corners, now
-                self.resting = now - self.since > 1
-                if self.resting and not self.lifted:
-                    self.proven = now - self.since > 2 or self.proven
-                if self.lifted and (self.resting or not self.proven):
-                    # It stopped moving. Is it flat on the table again, or on top of something?
-                    high = above(photo.shape, self.H, bill[0], plane)[:, 2]
-                    if np.abs(high).max() < 12 or not self.proven:
-                        self.lifted, self.version = False, now
-                if not self.lifted:
-                    self.rest(photo, bill, plane)
+                if np.abs(corners - self.home).max() > 8:
+                    self.moving = True
+                if self.moving and now - self.since > .5:
+                    self.start(plane, now)  # it lies still at a new place
+            if not self.moving:
+                # The ruler lies on the table, so its matrix is the table's matrix. The spots keep
+                # their old places here, or a slow move would never look like a move.
+                self.H, self.home, self.side = bill[0], plane, bill[3:4]
         if self.H is None:
             return
-        if now - self.seeded > 1 and (self.lifted or not bill) and len(self.spots) < 60:
+        if len(self.spots) < 60 and now - self.seeded > .2 or not self.moving and now - self.seeded > 5:
             self.seed(photo, bill[1] if bill else np.zeros((3, 2)))
         corners = cv.perspectiveTransform(self.home[None], np.linalg.inv(self.H))[0]
         return self.H, corners, 1., self.side[0] if self.side else "dollar"
 
-    def rest(self, photo, bill, plane):
-        """The bill lies on the table, so its matrix is the table's matrix."""
-        if self.H is None or bill[3:4] != self.side:
-            self.corners, self.since, self.seeded, self.lifted, self.proven = plane, time.time(), 0, False, False
-            self.spots, self.version = self.spots[:0], time.time()
-        moved = np.inf if self.H is None else np.abs(cv.perspectiveTransform(bill[1][None], self.H)[0] - plane).max()
-        self.H, self.home, self.side = bill[0], plane, bill[3:4]
-        # Learn the spots again now and then, but never while the bill is on the move.
-        # They must stay as they were, or a slow lift would never look like a lift.
-        if time.time() - self.seeded > 1 and (moved < 2 or len(self.spots) < 12):
-            self.seed(photo, bill[1])
+    def start(self, plane, now):
+        """Begin at a new place: the mm now start at the ruler."""
+        self.moving, self.corners, self.since = False, plane, now
+        self.spots, self.seeded, self.version = self.spots[:0], 0, now

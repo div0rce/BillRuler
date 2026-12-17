@@ -25,12 +25,8 @@ STEPS = [
      lambda g: g.screen.order[0] == "overhead"),
     ("3", "Press 3 for 3D, then drag to turn it", "Real heights. The blue shape is the phone, at its real place",
      lambda g: g.screen.order[0] == "table" and g.screen.turned),
-    (None, "Lift the bill off the table", "The table stays put, and the bill hangs at its real height",
-     lambda g: g.now.quad is not None and g.now.height > 30),
-    (None, "Put the bill on top of a box", "Now it reads the height of the box",
-     lambda g: g.now.quad is not None and g.now.height > 12 and g.now.resting),
-    (None, "Lay the bill back on the table", "It snaps back to the table by itself",
-     lambda g: g.now.side and g.now.quad is None and g.now.flat),
+    (None, "Move the bill to another spot", "The line stays, because the table is remembered",
+     lambda g: g.moved and g.now.flat),
     ("c", "Press C to measure with a bank card", "No print to read: it is found by its shape alone",
      lambda g: g.now.side == "card"),
     ("c", "Press C again to go back to the bill", "Bills are found by their print, front and back",
@@ -49,7 +45,7 @@ class Guide:
 
     def begin(self, step):
         self.step, self.done, self.travel, self.last = step, None, 0, None
-        self.photos_done = False
+        self.photos_done = self.moved = False
 
     def toggle(self):
         self.begin(0 if self.step is None else None)
@@ -64,6 +60,7 @@ class Guide:
         self.now = now
         if self.step is None or self.step == len(STEPS):
             return
+        self.moved |= now.moving
         if now.eye is not None:
             if self.last is not None and np.linalg.norm(now.eye - self.last) > 5:
                 self.travel += min(40, np.linalg.norm(now.eye - self.last))

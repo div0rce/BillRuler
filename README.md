@@ -12,7 +12,7 @@ Measure real objects in a photo or live video, using a $1 bill, a $100 bill or a
 | `tracker.py` | Follows the bill from frame to frame with optical flow |
 | `edges.py` | Moves the drawn outline onto the real paper edge |
 | `card.py` | Finds and follows a bank card from its shape |
-| `table.py` | Remembers the table itself, so the bill can be lifted |
+| `table.py` | Remembers the table itself, so the bill can be covered or moved |
 | `lines.py`, `recover.py` | Keep the line on its object, and find the object again after it was moved |
 | `segment.py` | Finds the outline of a clicked object with MobileSAM |
 | `relief.py` | Gives the live 3D view real heights with Depth Anything 3 |
@@ -77,9 +77,8 @@ If the picture is too narrow, pick the 0.5x or 1x camera in the iPhone's own con
 4. **Card.** A card has no print we know, so we look for four straight sides that could be a
    85.60 x 53.98 mm rectangle seen by a camera. It is followed by its print and its edges,
    and an edge under a hand is placed where it was on the table.
-5. **Two surfaces.** One bill gives one flat surface. Up to 200 spots on the table are followed
-   separately. When the bill leaves its place, the table keeps its own matrix, and the bill's
-   position in 3D gives its height above the table.
+5. **The table.** Up to 200 spots on the table are followed too. They keep the line in place while
+   the bill is covered or being moved. Half a second after it stops, the bill is trusted again.
 6. **3D view.** Depth Anything 3 guesses the height of every pixel, in the background. The ruler
    turns that into mm. It is only for looking: lengths never use it.
 
@@ -138,7 +137,7 @@ the middle of the bill. Space freezes the corrected image.
     .venv/bin/python check_live.py
 
 `check_live.py` runs the real app on drawn video: a still bill in bright and dark light, a moving
-phone, a hand over a corner or the card, a lifted bill, an object taken away and put back, random
+phone, a hand over a corner or the card, a bill that is lifted and moved, an object taken away and put back, random
 keys, and the whole guided demo. These test the code on one ruler photo and on drawn scenes. They are not an evaluation
 on real photos.
 

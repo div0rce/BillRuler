@@ -233,13 +233,15 @@ class Screen:
         fresh = now is not self.shown or self.stale or self.help
         if not fresh and not playing:
             return False
-        self.stale, self.shown = False, now
         photo, result = now.photo, now.result
         self.layout(photo.shape)
+        if self.stale:
+            self.canvas[:] = BACK  # wipe what the help left between the views
+        self.stale, self.shown = False, now
         if result:
             self.frame = glide(self.frame, framing(photo.shape, result))
             self.waiting = self.waiting or time.time()
-            if now.quad is None and not now.paused:
+            if not now.moving and not now.paused:
                 self.relief.update(photo, result, now.version, self.order[0] == "table")
             # Play the opening when the 3D shape is ready, or without it after 5 seconds.
             if self.opened is None and (self.relief.shape or not self.relief.working or time.time() - self.waiting > 5):
@@ -316,8 +318,7 @@ class Screen:
             for i in range(-500, 501, 50):
                 line(view, project(P, [[x + i, y - 500, 0], [x + i, y + 500, 0]]), (44, 40, 36))
                 line(view, project(P, [[x - 500, y + i, 0], [x + 500, y + i, 0]]), (44, 40, 36))
-        # While the bill is in a hand, show the table from just before, and the bill above it.
-        photo, result = now.desk if now.quad else (now.photo, now.result)
+        photo, result = now.photo, now.result
         shape = self.relief.shape
         if shape and shape.version == now.version:
             # The flat photo, darker, fills what the phone cannot see. The real shapes go on top.
@@ -325,9 +326,7 @@ class Screen:
             view = paint(cv.addWeighted(floor, .4, view, .6, 0), shape, photo, result, K, R, t)
         else:
             view = flat_view(photo, result, matrix, size, seconds >= FLY, view)
-        view, _ = render(photo, result, matrix, clicks, [now.thing] if now.thing else [], None if now.quad else now.outline, view)
-        if now.quad:
-            self.lifted(view, now, P)
+        view, _ = render(photo, result, matrix, clicks, [now.thing] if now.thing else [], now.outline, view)
         if seconds < FLY:
             return view
         blue = (235, 190, 120)
@@ -339,27 +338,10 @@ class Screen:
         home = cv.perspectiveTransform(now.result[1].mean(0)[None, None], now.result[0])[0, 0]
         away = np.linalg.norm(spot - [*home, 0])
         write(view, f"Phone {away / 10:.0f} cm away", (11, size[1] - 12), blue, 14, 600)
-        if now.quad:
-            write(view, f"Bill {max(0, now.height):.0f} mm above the table", (150, size[1] - 12), GREEN, 14, 600)
-        elif wiggle:
+        if wiggle:
             hand(view, size[0] / 2 - 90 * wiggle, size[1] * .8, min(1, 4 * (HINT - seconds + FLY), 4 * (seconds - FLY)))
             write(view, "Drag to turn", (size[0] / 2 - 42, size[1] * .8 + 50), WHITE, 15, 600)
         return view
-
-    def lifted(self, view, now, P):
-        """Cut the bill out of the photo and hang it at its real place in the air."""
-        corners, pixels = now.quad
-        place = project(P, corners)
-        # A soft dark patch straight below it shows where it hangs.
-        shade = view.copy()
-        cv.fillConvexPoly(shade, np.int32(project(P, corners * [1, 1, 0]).round()), (0, 0, 0), cv.LINE_AA)
-        cv.addWeighted(shade, .45, view, .55, 0, view)
-        for corner in corners:
-            line(view, project(P, [corner, corner * [1, 1, 0]]), (80, 120, 70))
-        M = cv.getPerspectiveTransform(np.float32(pixels), np.float32(place))
-        mask = cv.fillConvexPoly(np.zeros(view.shape[:2], np.uint8), np.int32(place.round()), 255)
-        cv.copyTo(cv.warpPerspective(now.photo, M, view.shape[1::-1], flags=cv.INTER_AREA), mask, view)
-        line(view, place, GREEN, 2, True)
 
     def bar(self, bar, now):
         bar[:] = BACK
@@ -379,8 +361,8 @@ class Screen:
         else:
             write(bar, "Lay a $1 bill, a $100 bill or a bank card flat in view", (14, 46), GRAY, 22)
         text = NAMES.get(now.side, "Table remembered" if now.result else "Looking...")
-        if now.quad:
-            text = f"Bill at {max(0, now.height):.0f} mm"
+        if now.moving:
+            text = "Ruler moving"
         text = "Paused" if now.paused else text
         w = bar.shape[1]
         cv.circle(bar, (w - 270, 40), 6, GREEN if now.side and not now.paused else (0, 190, 255), -1, cv.LINE_AA)

@@ -221,20 +221,37 @@ def test_hand_covers_a_corner():
     assert worst < 8
 
 
-def test_lift_the_bill():
-    """A lifted bill must not take the table with it, and its height must be right."""
+def test_lift_and_move_the_bill():
+    """A bill in a hand must not take the table with it, and must be trusted soon after it lies still."""
     live = start()
     click_bar(live, phone())
-    heights = [*np.linspace(0, 80, 30), *[80] * 45, *np.linspace(80, 0, 30), *[0] * 60]
-    for i, height in enumerate(heights):
-        now = feed(live, scene(phone(), (0, 0, 0, height, height / 10)))
-        length = np.linalg.norm(now.clicks[1] - now.clicks[0]) if now.lost is None else 0
-        assert abs(length - 80) < 2, f"frame {i}: the bar on the table reads {length:.1f} mm"
-        if height == 80 and i > 40:
-            assert now.quad is not None and abs(now.height - 80) < 5, now.height
-            seen = now.height
-    assert now.quad is None and now.flat, "did not come back to the table"
-    print(f"  80 mm above the table reads {seen:.1f} mm, the bar on the table stays 80 mm")
+    worst = 0
+    ups = [*np.linspace(0, 80, 25), *np.linspace(80, 0, 25), *[0] * 45]
+    for i, height in enumerate(ups):
+        away = min(i, 50)
+        now = feed(live, scene(phone(), (-away, -.8 * away, away / 2, height, height / 10)))
+        if height > 15:
+            assert now.moving, "did not notice that the bill is moving"
+        if now.lost is None:
+            worst = max(worst, abs(np.linalg.norm(now.clicks[1] - now.clicks[0]) - 80))
+    miss = bar_error(now, phone(), (0, 75, 0))
+    print(f"  the 80 mm bar was off by at most {worst:.1f} mm, and the line by {miss:.1f} px at the end")
+    assert now.flat and not now.moving, "stuck"
+    assert worst < 3 and miss < 4
+
+
+def test_never_stuck():
+    """The bug from the first demo: a card flat on the table that claimed to float above it."""
+    live = start()
+    for i in range(240):  # the phone and the bill both wander
+        eye = phone(40 + 12 * np.sin(i/13), 20 * np.sin(i/17), 420 + 80 * np.sin(i/11), 30 * np.sin(i/9))
+        feed(live, scene(eye, (40 * np.sin(i/23), 20 * np.sin(i/19), 20 * np.sin(i/29), max(0, 60 * np.sin(i/15)), 0)))
+    for _ in range(50):
+        now = feed(live, scene(phone(), (20, -10, 8, 0, 0)))
+    miss = np.abs(outline(now) - see(phone(), flat(bill_plane, 20, -10, 8))).max()
+    table = np.abs(cv.perspectiveTransform(see(phone(), flat(bill_plane, 20, -10, 8))[None], now.result[0])[0] - bill_plane).max()
+    print(f"  after 8 wild seconds: outline off by {miss:.1f} px, table off by {table:.1f} mm")
+    assert now.flat and miss < 4 and table < 2
 
 
 def test_bill_first_seen_in_a_hand():
@@ -250,7 +267,7 @@ def test_bill_first_seen_in_a_hand():
     got, true = (cv.perspectiveTransform(ends, M)[0] for M in (now.result[0], H_true))
     error = abs(np.linalg.norm(got[1] - got[0]) - np.linalg.norm(true[1] - true[0]))
     print(f"  off by {error:.2f} mm after laying it down")
-    assert now.quad is None and error < 2
+    assert not now.moving and error < 2
 
 
 def test_3d_view_is_3d():
@@ -416,15 +433,12 @@ def test_guided_demo():
     live.camera = "drawn"
     show = guide.Guide(screen)
     show.toggle()
-    what, sway = dict(card=(-60, -95, 10)), 0
+    what, sway, spot = dict(card=(-60, -95, 10)), 0, 0
     for i, (key, title, _, _) in enumerate(guide.STEPS):
         assert show.step == i
         for frame in range(400):
-            height = 0
-            if title.startswith("Lift"):
-                height = min(60, 3 * frame)
-            if "box" in title:
-                height = 40
+            if "another spot" in title:
+                spot = min(60, 2 * frame)
             if "Move" in title or "move" in title:
                 sway += 1
             if title.startswith("Click") and frame == 5:
@@ -439,7 +453,7 @@ def test_guided_demo():
                 for event, x in ((cv.EVENT_LBUTTONDOWN, 300), (cv.EVENT_MOUSEMOVE, 340), (cv.EVENT_LBUTTONUP, 340)):
                     screen.mouse(event, x, 300, 0)
             eye = phone(40 + 8 * np.sin(sway/40), 35 * np.sin(sway/45), 420, 30 * np.sin(sway/30))
-            now = feed(live, scene(eye, (0, 0, 0, height, 0), **what))
+            now = feed(live, scene(eye, (spot, -spot / 2, 0, 0, 0), **what))
             show.watch(now)
             screen.draw(now, now.note or show.note())
             if live.album:

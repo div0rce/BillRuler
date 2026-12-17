@@ -16,7 +16,7 @@ from finder import Search, detect
 from lines import follow, objects, reacquire, relocate, remember, smooth_boxes
 from recover import learn, recheck
 from guide import Capture
-from table import Table, above, pose
+from table import Table, pose
 from tracker import Shape, align, bill_plane, carry, extract, stabilize
 
 
@@ -44,7 +44,6 @@ class Live:
         self.edges = bill_plane
         self.misses, self.checked = 10, 0
         self.version = 0
-        self.desk, self.next_desk, self.desk_time = None, None, 0
         self.clear()
 
     def clear(self):
@@ -245,28 +244,20 @@ class Live:
     def publish(self):
         """Hand a finished result to the window in one go."""
         photo, result, bill = self.photo, self.result, self.bill
-        lifted = bool(result and bill and self.table.lifted)
         if self.table.version != self.version:
             self.thing, self.version = None, self.table.version  # its place in mm is no longer right
-        outline = quad = None
+        outline = None
         if result and bill:
             # The outline belongs to the bill's own surface. Draw it through the picture.
             pixels = cv.perspectiveTransform(np.float32([self.edges]), np.linalg.inv(bill[0]))
             outline = cv.perspectiveTransform(pixels, result[0])[0]
-            if lifted:
-                quad = above(photo.shape, result[0], bill[0], self.edges), pixels[0]
-        # Remember how the table looked a moment before the hand came in.
-        if result and not lifted and time.time() - self.desk_time > 1:
-            self.desk, self.next_desk = self.next_desk or (photo, result), (photo, result)
-            self.desk_time = time.time()
         eye = None
         if result:
             R, t, _ = pose(photo.shape, result[0])
             eye = -R.T @ t  # where the phone is, in mm on the table
         self.now = SimpleNamespace(
-            photo=photo, result=result, clicks=self.clicks, outline=outline, quad=quad, desk=self.desk,
+            photo=photo, result=result, clicks=self.clicks, outline=outline,
             lost=self.saved[1][0] if self.lost and self.saved else None, paused=self.paused,
             side=self.side if bill else None, eye=eye,
-            flat=bool(result and bill and self.table.proven and not lifted), resting=self.table.resting,
-            height=float(-quad[0][:, 2].mean()) if quad else 0,
+            moving=self.table.moving, flat=bool(result and bill and self.table.still() > 1),
             version=self.table.version, thing=self.thing, picking=self.picking, note=self.capture.note() if self.capture else None)

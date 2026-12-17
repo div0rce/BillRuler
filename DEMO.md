@@ -14,12 +14,10 @@ moves on by itself. Right arrow skips a step, left arrow goes back.
 | 4 | Move the phone around slowly | The line stays on the object. Optical flow follows about 500 spots of print on the bill. |
 | 5 | Press **2** | This is the same photo through a different 3x3 matrix: straight down, like a floor plan. |
 | 6 | Press **3**, then drag to turn it | Depth Anything 3, an open-source network, gives the shapes, and the bill turns them into mm. The blue shape is the phone. Lengths do not use this depth, only the table matrix. |
-| 7 | Lift the bill off the table | One bill is one flat surface. The app follows the table separately, so it knows the bill left it. |
-| 8 | Put the bill on top of a box | Now the bill is a height gauge. Compare the number with a real ruler. |
-| 9 | Lay the bill back on the table | It sees that the bill is flat on the table again. |
-| 10 | Press **C** | A bank card works too. It has no known print, so the app looks for four straight sides with the right shape. A card cannot crease. |
-| 11 | Press **C** again | Back to the bill. Front and back of the $1 and the $100 work. |
-| 12 | Press **M**, then move the phone around | It takes 8 photos from different places. Then it compares our homography with COLMAP, the classical 3D method, and DA3, a new AI method. VGGT is too big for this Mac, so its result comes from Colab. |
+| 7 | Move the bill to another spot | The app also follows spots on the table itself. So the line stays while the bill moves, and when the bill lies still it is trusted again. |
+| 8 | Press **C** | A bank card works too. It has no known print, so the app looks for four straight sides with the right shape. A card cannot crease. |
+| 9 | Press **C** again | Back to the bill. Front and back of the $1 and the $100 work. |
+| 10 | Press **M**, then move the phone around | It takes 8 photos from different places. Then it compares our homography with COLMAP, the classical 3D method, and DA3, a new AI method. VGGT is too big for this Mac, so its result comes from Colab. |
 
 In the comparison window, click both ends of something flat, then both ends of the top of the box.
 On the table all methods agree. On the box the homography reads too long, because it assumes
