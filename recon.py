@@ -113,12 +113,18 @@ def da3(photos, longest=504):
     return dense_scene(f"DA3 ({len(photos)} view)", depth[0, 0], K[0, 0], photos[0].shape)
 
 
-def vggt(path, photo):
+def vggt(path, photo, name):
     """Load VGGT output made by vggt_colab.ipynb. The model is too big for this Mac."""
     with np.load(path) as saved:
-        if tuple(saved["shape"]) != photo.shape[:2]:
-            raise RuntimeError(f"{path} was made from a different photo")
-        return dense_scene(f"VGGT ({int(saved['views'])} view)", saved["depth"], saved["K"], photo.shape)
+        names = [str(n) for n in saved["names"]]
+        if name not in names:
+            raise RuntimeError(f"{name} is not in {Path(path).name}. Run the notebook on these photos")
+        i = names.index(name)
+        depth, K = saved["depth"][i], saved["K"][i]
+    h, w = photo.shape[:2]
+    if abs(depth.shape[1] / depth.shape[0] - w / h) > .06:
+        raise RuntimeError("VGGT output has a different shape than this photo")
+    return dense_scene(f"VGGT ({len(names)} view)", depth, K, photo.shape)
 
 
 def colmap(photos):
@@ -186,18 +192,17 @@ def nearby_depth(points, depth, count=16):
     return depth_at
 
 
-def reconstruct(photos, bill, vggt_path=None):
-    """Run every available method. Returns aligned scenes and reasons for failures."""
-    jobs = {"COLMAP": lambda: colmap(photos), "DA3": lambda: da3(photos[:1])}
+def reconstruct(photos, bill, vggt_path=None, name=""):
+    """Run every available method, fastest first, yielding (method, scene or reason)."""
+    jobs = {"DA3": lambda: da3(photos[:1])}
     if len(photos) > 1:
         # ponytail: 8 views keeps memory and time sane on an 8 GB Mac.
         jobs["DA3 multi-view"] = lambda: da3(photos[:8])
     if vggt_path and Path(vggt_path).exists():
-        jobs["VGGT"] = lambda: vggt(vggt_path, photos[0])
-    scenes, problems = [], {}
-    for name, job in jobs.items():
+        jobs["VGGT"] = lambda: vggt(vggt_path, photos[0], name)
+    jobs["COLMAP"] = lambda: colmap(photos)
+    for method, job in jobs.items():
         try:
-            scenes.append(job().align(bill[0]))
-        except (RuntimeError, ValueError, np.linalg.LinAlgError) as problem:
-            problems[name] = str(problem)
-    return scenes, problems
+            yield method, job().align(bill[0])
+        except (RuntimeError, ValueError, KeyError, np.linalg.LinAlgError) as problem:
+            yield method, str(problem)

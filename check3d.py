@@ -2,11 +2,13 @@
 
 These are code checks on drawn images, not results for real photos.
 """
+import tempfile
+
 import cv2 as cv
 import numpy as np
 
 from bill import detect, measure, size
-from recon import Scene, colmap, da3, dense_scene, network_size, reconstruct, similarity
+from recon import Scene, colmap, da3, dense_scene, network_size, reconstruct, similarity, vggt
 
 rng = np.random.default_rng(472)
 K = np.array([[1100., 0, 600], [0, 1100, 450], [0, 0, 1]])
@@ -124,8 +126,17 @@ def main():
         assert np.isfinite(scene.length(flat)) and scene.scale > 0
 
     # 6. One photo is too few for COLMAP, and that must not stop the others.
-    scenes, problems = reconstruct(photos[:1], bill)
-    assert [s.name for s in scenes] == ["DA3 (1 view)"] and "COLMAP" in problems
+    found = dict(reconstruct(photos[:1], bill))
+    assert isinstance(found["DA3"], Scene) and "at least 3" in found["COLMAP"]
+
+    # 7. The file format written by the VGGT notebook loads and measures correctly.
+    with tempfile.TemporaryDirectory() as folder:
+        path = f"{folder}/vggt.npz"
+        small = np.diag([518 / 1200, 392 / 900, 1])
+        np.savez(path, names=["a.jpg", "b.jpg"], K=[np.eye(3), small @ K],
+                 depth=[np.ones((392, 518)), cv.resize(.2 * depth, (518, 392))])
+        loaded = vggt(path, photos[0], "b.jpg").align(bill[0])
+        assert abs(loaded.length(flat) - 10) < .15 and abs(loaded.length(raised) - true_raised) < .15
     print("All 3D checks passed")
 
 
