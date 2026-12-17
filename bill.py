@@ -1,3 +1,4 @@
+from time import monotonic
 import sys
 from pathlib import Path
 import cv2 as cv
@@ -102,10 +103,10 @@ def follow(before, after, old, new, boxes, clicks):
     for i, (box, length, width) in enumerate(boxes):
         section = slice(4*i, 4*i+4)
         good = valid[section]
-        if good.sum() < 3:
+        if good.sum() < 2:
             continue
         transform, mask = cv.estimateAffinePartial2D(box[good], coords[section][good], ransacReprojThreshold=.08)
-        if transform is None or mask.sum() < 3:
+        if transform is None or mask.sum() < min(3, good.sum()):
             continue
         # A flat rigid object keeps its size in bill coordinates.
         scale = np.linalg.norm(transform[0,:2])
@@ -119,6 +120,23 @@ def follow(before, after, old, new, boxes, clicks):
             if cv.pointPolygonTest(box, tuple(point), True) >= -.06:
                 tracked[j] = np.float32(rotation @ (point - box.mean(0)) + center)
     return predicted, [] if any(p is None for p in tracked) else tracked
+
+
+def reacquire(previous, current, clicks):
+    # Only reattach to a unique nearby rectangle of the same size.
+    for box, length, width in previous:
+        if not all(cv.pointPolygonTest(box, tuple(p), True) >= -.1 for p in clicks):
+            continue
+        matches = [b for b, l, w in current if abs(l-length) < .08*length
+                   and abs(w-width) < .08*width and cv.norm(b.mean(0)-box.mean(0)) < length]
+        if len(matches) != 1:
+            continue
+        target = matches[0]
+        offsets = [np.roll(target, i, axis=0) for i in range(4)]
+        aligned = min(offsets, key=lambda b: cv.norm(b-box))
+        transform = cv.getAffineTransform(box[:3], aligned[:3])
+        return list(cv.transform(np.float32([clicks]), transform)[0])
+    return []
 
 
 def overhead(photo, H):
@@ -188,10 +206,14 @@ def run(path):
     clicks = []
     top = None
     frozen = False
+    saved = None
+    lost = None
     def click(event, x, y, flags, data):
+        nonlocal saved, lost
         if event == cv.EVENT_LBUTTONDOWN and result and result[2] >= .32 and top is None and y < photo.shape[0]:
-            if len(clicks) == 2:
+            if lost is not None or len(clicks) == 2:
                 clicks.clear()
+            saved = lost = None
             clicks.append(cv.perspectiveTransform(np.float32([[[x,y]]]), result[0])[0,0])
     cv.namedWindow(title, cv.WINDOW_AUTOSIZE)
     cv.setMouseCallback(title, click)
@@ -207,17 +229,35 @@ def run(path):
             before, old = photo, result
             photo = cv.resize(raw, (0,0), fx=scale, fy=scale, interpolation=cv.INTER_AREA if camera else cv.INTER_LINEAR)
             result = stabilize(result, detect(photo))
+            if clicks and saved is None:
+                saved = before, old, boxes
+            tracked = []
             if result and result[2] >= .32:
-                predicted, clicks = follow(before, photo, old, result, boxes, clicks)
+                source = saved or (before, old, boxes)
+                predicted, tracked = follow(source[0], photo, source[1], result, source[2], clicks)
                 boxes = list(smooth_boxes(predicted, objects(photo, result)))
+                if clicks and not tracked:
+                    tracked = reacquire(source[2], boxes, clicks)
                 for prediction in predicted:
                     center = prediction[0].mean(0)
                     if not any(cv.pointPolygonTest(box, tuple(center), False) >= 0 for box, _, _ in boxes):
                         boxes.append(prediction)
             else:
                 boxes = []
-                clicks.clear()
-        view, label = render(photo, result, top, clicks, boxes)
+            if clicks and not tracked:
+                lost = lost or monotonic()
+                if monotonic() - lost > 1.5:
+                    clicks.clear()
+                    saved = lost = None
+            else:
+                clicks = tracked
+                saved = lost = None
+        view, label = render(photo, result, top, clicks if lost is None else [], boxes)
+        if lost is not None:
+            projection = top if top is not None else np.linalg.inv(saved[1][0])
+            pts = cv.perspectiveTransform(np.float32([clicks]), projection)[0].astype(int)
+            cv.line(view, pts[0], pts[-1], (170,170,170), 3)
+            label = "Tracking paused - gray shows last position"
         if top is not None:
             label = "B: return to click   " + label
         view = cv.copyMakeBorder(view,0,38,0,0,cv.BORDER_CONSTANT)
@@ -232,6 +272,7 @@ def run(path):
             top = overhead(photo, result[0]) if top is None and result and result[2] >= .32 else None
         if key == ord("r"):
             clicks.clear()
+            saved = lost = None
     if camera:
         camera.release()
     cv.destroyAllWindows()

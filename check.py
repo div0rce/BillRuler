@@ -99,3 +99,14 @@ for x in [*range(220, 321, 20), *range(321, 331)]:
     assert np.allclose(projected, [[x+70,125],[x+230,125]], atol=2)
     before, old = after, new
 assert follow(before, card(900), old, old, boxes, clicks) == ([], [])
+
+from bill import reacquire
+covered = card(350)
+cv.rectangle(covered, (300,0),(750,80),(100,100,100),-1)
+_, line = follow(before, covered, old, old, boxes, clicks)
+assert len(line) == 2
+assert np.allclose(np.array(line)-clicks, [.2,0], atol=.02)
+returned = list(objects(card(160), old))
+line = reacquire(boxes, returned, clicks)
+assert np.allclose(np.array(line)-clicks, [-1.7,0], atol=.03)
+assert not reacquire(boxes, returned*2, clicks)
