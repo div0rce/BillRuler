@@ -189,9 +189,9 @@ class Screen:
             self.frame = glide(self.frame, framing(photo.shape, result))
         if self.spin and not self.drag:
             self.yaw += .008
-        shown = [] if lost else clicks
+        shown = clicks if lost is None else []
         camera, inches = render(photo, result, None, shown, boxes, outline)
-        if lost:
+        if lost is not None:
             # A lost line stays gray where it was last seen.
             line(camera, cv.perspectiveTransform(np.float32([clicks]), np.linalg.inv(lost))[0], (170, 170, 170), 3)
         self.matrices = {}
@@ -242,7 +242,7 @@ class Screen:
         if inches:
             end = write(bar, f"{inches:.2f} in", (14, 50), WHITE, 40, 700)[0]
             write(bar, f"{inches * 2.54:.2f} cm", (end + 16, 49), GRAY, 22)
-        elif lost:
+        elif lost is not None:
             write(bar, "Line lost. Put the object back or press R", (14, 46), GRAY, 22)
         elif result:
             write(bar, "Click the other end" if clicks else "Click two points to measure", (14, 46), GRAY, 22)

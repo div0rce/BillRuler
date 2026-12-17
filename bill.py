@@ -367,7 +367,7 @@ def run(path):
             # Switch between measuring with the bill and with the card.
             want = "card" if side != "card" else "bill"
             where = side = result = None
-            misses = 10
+            boxes, misses = [], 10
             finder.empty = False
             clicks.clear()
             anchor = memory = saved = lost = None
