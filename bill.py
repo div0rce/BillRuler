@@ -128,11 +128,18 @@ def run(path):
         if photo is None:
             sys.exit("Cannot read photo")
     live, screen = Live(camera, photo), Screen()
-    guide = Guide(screen)
+    guide = Guide(screen, live)
+    buttons = {"Back": lambda: guide.move(-1), "Skip": lambda: guide.move(1), "Close": guide.toggle}
 
     def mouse(event, x, y, flags, data):
         spot = screen.mouse(event, x, y, flags)
-        if spot is not None:
+        if isinstance(spot, str) and spot in buttons:
+            buttons[spot]()
+        elif isinstance(spot, str):
+            live.ask(live.use, spot)
+        elif isinstance(spot, list):
+            live.ask(live.paint, spot)
+        elif spot is not None:
             live.ask(live.click, spot)
 
     title = "BillRuler"
@@ -164,8 +171,11 @@ def run(path):
             live.ask(live.pause)
         if key == ord("c"):
             live.ask(live.switch)
-        if key == ord("o"):
-            live.ask(live.pick)
+        for letter, mode in (("l", "lines"), ("o", "object"), ("p", "paint")):
+            if key == ord(letter):
+                live.ask(live.use, mode)
+        if key in (8, 127):  # backspace
+            live.ask(live.undo)
         if key == ord("r"):
             live.ask(live.reset)
         if ord("1") <= key <= ord("3"):

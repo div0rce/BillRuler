@@ -1,10 +1,12 @@
-"""Click an object on the table, get its outline and its size in mm, with MobileSAM (Apache 2.0).
+"""Click an object or paint over it, get its outline and its size in mm, with MobileSAM (Apache 2.0).
 
 Three steps: 1. the encoder network looks at the whole photo. 2. the decoder network turns the
 click into three guesses: a small part, a bigger part, the whole object. 3. keep the biggest good guess.
 MobileSAM: Zhang et al., 2023, github.com/ChaoningZhang/MobileSAM
 """
 from pathlib import Path
+from types import SimpleNamespace
+
 import cv2 as cv
 import numpy as np
 import onnxruntime as ort
@@ -16,8 +18,8 @@ encoder, decoder = (ort.InferenceSession(str(Path(__file__).with_name("models") 
 SIDE = 1024  # the network always sees a 1024 x 1024 picture
 
 
-def guesses(photo, click):
-    """Three (score, mask) pairs for the thing under the click."""
+def guesses(photo, clicks):
+    """Three (score, mask) pairs for the thing under the clicks."""
     h, w = photo.shape[:2]
     scale = SIDE / max(h, w)
     small = cv.resize(cv.cvtColor(photo, cv.COLOR_BGR2RGB), (round(w*scale), round(h*scale)))
@@ -25,31 +27,33 @@ def guesses(photo, click):
     canvas = np.zeros((SIDE, SIDE, 3), np.float32)
     canvas[:small.shape[0], :small.shape[1]] = (small/255 - (.485, .456, .406)) / (.229, .224, .225)
     features, places = encoder.run(None, {'pixel_values': canvas.transpose(2, 0, 1)[None]})
-    point = np.float32(click).reshape(1, 1, 1, 2) * scale
+    points = np.float32(clicks).reshape(1, 1, -1, 2) * scale
     scores, maps = decoder.run(None, {'image_embeddings': features, 'image_positional_embeddings': places,
-                                      'input_points': point, 'input_labels': np.ones((1, 1, 1), np.int64)})
+                                      'input_points': points, 'input_labels': np.ones((1, 1, len(clicks)), np.int64)})
     for score, small_map in zip(scores[0, 0], maps[0, 0]):
         # Enlarge the 256 x 256 map, cut off the black part, go back to photo size. Above 0 is object.
         big = cv.resize(small_map, (SIDE, SIDE))[:small.shape[0], :small.shape[1]]
         yield float(score), np.uint8(cv.resize(big, (w, h)) > 0)
 
 
-def outline(photo, click):
-    """Outline in pixels (N x 2) of the object under the click, or None if not sure."""
+def find_object(photo, clicks):
+    """Mask of the object under the click, or under all the clicks of a brush stroke. None if not sure."""
     h, w = photo.shape[:2]
-    x, y = int(click[0]), int(click[1])
-    if not (0 <= x < w and 0 <= y < h):
+    x, y = np.int32(clicks).T
+    if min(x.min(), y.min()) < 0 or x.max() >= w or y.max() >= h:
         return
     good = []
-    for score, mask in guesses(photo, click):
-        # A guess can hold two objects of the same kind. Keep only the piece under the click.
+    for score, mask in guesses(photo, clicks):
+        # A guess can hold two objects of the same kind. Keep only the pieces under the clicks.
         _, pieces = cv.connectedComponents(mask)
-        if not pieces[y, x]:
-            continue
-        piece = np.uint8(pieces == pieces[y, x])
+        names, counts = np.unique(pieces[y, x], return_counts=True)
+        names, counts = names[names > 0], counts[names > 0]  # 0 is everything outside the mask
+        if counts.sum() < .6 * len(x):
+            continue  # misses too much of the stroke
+        piece = np.uint8(np.isin(pieces, names[counts > .1 * len(x)]))
         left, top, wide, high = cv.boundingRect(piece)
         cut = min(left, top, w-left-wide, h-top-high) <= 1  # runs out of the photo
-        good.append((score, piece.sum(), cut or piece.mean() > .4, piece))
+        good.append((score * counts.sum() / len(x), piece.sum(), cut or piece.mean() > .4, piece))
     if not good:
         return
     # The best guess is the bare table, or an object we cannot see all of.
@@ -57,23 +61,26 @@ def outline(photo, click):
     if best[2]:
         return
     # A part (the portrait on a bill) often scores like the whole, so take the biggest close one.
-    whole = max((g for g in good if not g[2] and g[0] > best[0] - .1), key=lambda g: g[1])[3]
-    contours, _ = cv.findContours(whole, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_NONE)
-    return np.float32(max(contours, key=cv.contourArea)[:, 0])
+    return max((g for g in good if not g[2] and g[0] > best[0] - .1), key=lambda g: g[1])[3]
 
 
-def measure_object(photo, click, H):
-    """(box corners in mm, length, width, outline in mm) of the clicked object, or None if not sure.
+def measure_object(photo, clicks, result, depth=False):
+    """Size of the object in mm: its outline and box on the table, length, width and height.
 
-    H maps the table to mm. Anything above the table is nearer to the camera, so it measures too big.
+    Without depth, or for something flat, height is 0 and the homography gives the size. Something
+    tall needs depth: its top is nearer to the camera, so the homography alone reads too much.
     """
-    edge = outline(photo, click)
-    if edge is None or len(edge) < 12:
+    mask = find_object(photo, clicks)
+    if mask is None or mask.sum() < 60:
         return
-    flat = cv.perspectiveTransform(edge[None], np.float64(H))[0]
-    rect = cv.minAreaRect(flat)
-    length, width = max(rect[1]), min(rect[1])
-    return cv.boxPoints(rect), length, width, flat
+    edges, _ = cv.findContours(mask, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_NONE)
+    flat = cv.perspectiveTransform(np.float32(np.vstack(edges)).reshape(1, -1, 2), np.float64(result[0]))[0]
+    rect, height = cv.minAreaRect(flat), 0
+    if depth:
+        from relief import solid  # loaded late, because the network takes a second to open
+        rect, height = solid(photo, mask, result) or (rect, 0)
+    outline = cv.perspectiveTransform(np.float32(max(edges, key=cv.contourArea)).reshape(1, -1, 2), np.float64(result[0]))[0]
+    return SimpleNamespace(box=cv.boxPoints(rect), length=max(rect[1]), width=min(rect[1]), height=height, outline=outline)
 
 
 def check():
@@ -97,15 +104,15 @@ def check():
                                         ("pen", 140, 9, [(1100, 700), (1000, 747)]),
                                         ("bill", 155.96, 66.29, [(1162, 232), (900, 300), (1300, 150)])):
         for click in clicks:
-            found = measure_object(photo, see(*click), H)
+            found = measure_object(photo, [see(*click)], [H])
             assert found, name
-            print(f"{name}: {found[1]:.1f} x {found[2]:.1f} mm, really {length} x {width}")
-            assert abs(found[1] - length) < 3 and abs(found[2] - width) < 3, name
-            assert found[0].shape == (4, 2) and cv.pointPolygonTest(found[0], np.float64(click)/4, False) > 0
-    assert measure_object(photo, see(700, 850), H) is None, "bare table"
-    assert measure_object(photo, (45, 300), H) is None, "cut off by the photo"
-    assert measure_object(photo, (900, 100), H) is None, "click outside the photo"
-    assert measure_object(np.zeros((450, 800, 3), np.uint8), (400, 200), H) is None, "black photo"
+            print(f"{name}: {found.length:.1f} x {found.width:.1f} mm, really {length} x {width}")
+            assert abs(found.length - length) < 3 and abs(found.width - width) < 3, name
+            assert found.box.shape == (4, 2) and cv.pointPolygonTest(found.box, np.float64(click)/4, False) > 0
+    assert measure_object(photo, [see(700, 850)], [H]) is None, "bare table"
+    assert measure_object(photo, [(45, 300)], [H]) is None, "cut off by the photo"
+    assert measure_object(photo, [(900, 100)], [H]) is None, "click outside the photo"
+    assert measure_object(np.zeros((450, 800, 3), np.uint8), [(400, 200)], [H]) is None, "black photo"
     print("segment.py: all checks passed")
 
 

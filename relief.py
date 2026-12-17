@@ -1,7 +1,7 @@
 """Give the live 3D view real shape: Depth Anything 3 guesses how high things stand.
 
-The network runs in the background on one frame at a time. It is only for looking: lengths still
-come from the table matrix, without any depth.
+The network runs in the background on one frame at a time. Lines never use it: they
+come from the table matrix. Only the size of a whole object that stands up does (solid).
 """
 import threading
 import time
@@ -18,30 +18,61 @@ STEP = 5  # one corner of the surface for every 5th photo pixel
 FAR = 450  # mm from the ruler
 
 
-def build(photo, result, version):
-    """One frame -> points in mm on the table and the triangles between them."""
+def depths(photo, result):
+    """Ask the network how far every pixel is, in mm."""
     from recon import da3  # loaded late, because the network takes a second to open
     # The ruler turns the network's units into mm.
-    scene = da3([photo], 392).align(result[0], CARD if result[3] == "card" else size)
+    return da3([photo], 392).align(result[0], CARD if result[3] == "card" else size)
+
+
+def stand(pixels, high, shape, result):
+    """Follow the line of sight of every pixel from the phone down to its height. Up is negative z."""
+    R, t, K = pose(shape, result[0])
+    eye = -R.T @ t
+    sight = np.c_[pixels, np.ones(len(pixels))] @ np.linalg.inv(K).T @ R
+    down = sight[:, 2] > 1e-3  # the others go over the horizon
+    high = np.minimum(high, .8 * -eye[2])
+    return eye + sight * ((-high - eye[2]) / np.where(down, sight[:, 2], 1))[:, None], down
+
+
+def solid(photo, mask, result):
+    """Something that stands up from the table -> (rectangle it covers, height) in mm. None if it is flat."""
+    # Leave out the rim, where the network blends the object into the table.
+    y, x = np.nonzero(cv.erode(mask, np.ones((7, 7)), borderValue=0))
+    if len(x) < 50:
+        return
+    pick = np.linspace(0, len(x) - 1, min(len(x), 4000)).astype(int)
+    pixels = np.c_[x, y][pick]
+    high = depths(photo, result).mm(pixels)[:, 2]
+    # The top is everything close to the highest part. Its middle value ignores single bad spots.
+    height = np.median(high[high > .8 * np.percentile(high, 95)])
+    if height < 10:
+        return  # within the noise of the network, so call it flat
+    points, _ = stand(pixels, np.clip(high, 0, height), photo.shape, result)
+    (_, _), _, turn = cv.minAreaRect(np.float32(points[:, :2]))
+    # Turn the rectangle upright and leave out the last 1% on each side.
+    M = cv.getRotationMatrix2D((0, 0), turn, 1)[:, :2]
+    low, top = np.percentile(points[:, :2] @ M.T, [1, 99], axis=0)
+    return ((low + top) / 2 @ M, top - low, turn), height
+
+
+def build(photo, result, version):
+    """One frame -> points in mm on the table and the triangles between them."""
+    scene = depths(photo, result)
     h, w = photo.shape[:2]
     u, v = np.meshgrid(np.linspace(0, w - 1, w // STEP), np.linspace(0, h - 1, h // STEP))
     pixels = np.c_[u.ravel(), v.ravel()]
     # The first few mm of height are noise. Fade them out, so the table and the bill are truly flat.
     high = cv.medianBlur(np.float32(scene.mm(pixels)[:, 2]).reshape(u.shape), 5).ravel()
     high = np.maximum(high, 0) * np.clip((high - 6) / 8, 0, 1)
-    # Follow the line of sight of every pixel from the phone down to that height.
-    R, t, K = pose(photo.shape, result[0])
-    eye = -R.T @ t
-    sight = np.c_[pixels, np.ones(len(pixels))] @ np.linalg.inv(K).T @ R
-    down = sight[:, 2] > 1e-3  # the others go over the horizon
-    high = np.minimum(high, .8 * -eye[2])
-    points = eye + sight * ((-high - eye[2]) / np.where(down, sight[:, 2], 1))[:, None]
+    points, down = stand(pixels, high, photo.shape, result)
     home = cv.perspectiveTransform(result[1].mean(0)[None, None], result[0])[0, 0]
     good = down & (np.abs(points[:, :2] - home).max(1) < FAR)
     # Two triangles in every square of the grid. Leave out squares that bridge a gap in depth.
     n = np.arange(len(pixels)).reshape(u.shape)
     a, b, c, d = n[:-1, :-1].ravel(), n[:-1, 1:].ravel(), n[1:, :-1].ravel(), n[1:, 1:].ravel()
     four = np.stack([a, b, c, d])
+    R, t, _ = pose(photo.shape, result[0])
     ahead = (points @ R.T + t)[:, 2]
     whole = good[four].all(0) & (ahead[four].max(0) / ahead[four].min(0) < 1.12)
     faces = np.int32(np.r_[np.c_[a, b, c][whole], np.c_[b, d, c][whole]])

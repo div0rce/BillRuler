@@ -32,6 +32,7 @@ class Table:
         self.corners = None  # where the ruler was when it last moved, in mm on the table
         self.since = self.seeded = 0  # when it last moved, and when we last picked spots
         self.home = self.side = None
+        self.change = None  # takes mm from the old place to the new one, if we know both
         self.version = 0  # changes whenever the mm start from a new place
 
     def track(self, before, photo):
@@ -87,7 +88,7 @@ class Table:
         now = time.time()
         if bill:
             if self.home is None or bill[3:4] != self.side or self.H is None and self.moving:
-                self.start(plane, now)
+                self.start(plane, now, bill[0])
                 self.since = now
             elif self.H is not None:
                 corners = cv.perspectiveTransform(bill[1][None], self.H)[0]
@@ -96,7 +97,7 @@ class Table:
                 if np.abs(corners - self.home).max() > 8:
                     self.moving = True
                 if self.moving and now - self.since > .5:
-                    self.start(plane, now)  # it lies still at a new place
+                    self.start(plane, now, bill[0])  # it lies still at a new place
             if not self.moving:
                 # The ruler lies on the table, so its matrix is the table's matrix. The spots keep
                 # their old places here, or a slow move would never look like a move.
@@ -109,7 +110,8 @@ class Table:
         corners = cv.perspectiveTransform(self.home[None], np.linalg.inv(self.H))[0]
         return self.H, corners, 1., self.side[0] if self.side else "dollar"
 
-    def start(self, plane, now):
+    def start(self, plane, now, H):
         """Begin at a new place: the mm now start at the ruler."""
+        self.change = None if self.H is None else H @ np.linalg.inv(self.H)
         self.moving, self.corners = False, plane
         self.spots, self.seeded, self.version = self.spots[:0], 0, now

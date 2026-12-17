@@ -310,13 +310,72 @@ def test_3d_view_is_3d():
 def test_click_an_object():
     """One click must give the size of a whole object, and nothing on the bare table."""
     live = start()
-    live.pick()
+    live.use("object")
     live.click(cv.perspectiveTransform(see(phone(), [[0, 75, 0]])[None], live.now.result[0])[0, 0])
     live.sizer.join()
     live.obey()
-    box, length, width = feed(live, scene(phone())).thing
-    print(f"  the 80 x 20 mm bar reads {length:.1f} x {width:.1f} mm")
-    assert abs(length - 80) < 2 and abs(width - 20) < 2
+    bar = feed(live, scene(phone())).thing
+    print(f"  the 80 x 20 mm bar reads {bar.length:.1f} x {bar.width:.1f} mm")
+    assert abs(bar.length - 80) < 2 and abs(bar.width - 20) < 2
+
+
+def stroke(live, eye, points):
+    """Paint along these places on the table."""
+    ends = see(eye, np.float32([[x, y, 0] for x, y in points]))
+    along = np.concatenate([np.linspace(a, b, 12) for a, b in zip(ends, ends[1:])])
+    live.paint(list(cv.perspectiveTransform(np.float32([along]), live.now.result[0])[0]))
+    if live.sizer:
+        live.sizer.join()
+    live.obey()
+
+
+def test_paint_an_object():
+    """A sloppy stroke over the bar must select the bar."""
+    live = start()
+    live.use("paint")
+    stroke(live, phone(), [(-30, 72), (0, 79), (30, 73)])
+    bar = feed(live, scene(phone())).thing
+    assert bar, live.hint
+    print(f"  the 80 x 20 mm bar reads {bar.length:.1f} x {bar.width:.1f} mm")
+    assert abs(bar.length - 80) < 2 and abs(bar.width - 20) < 2
+
+
+def test_connected_lines():
+    """Lines must add up, close, give the area, and stay when the ruler is moved."""
+    live, square = start(), [(-40, 65), (40, 65), (40, 85), (-40, 85)]
+    live.use("lines")
+    at = lambda eye: list(cv.perspectiveTransform(see(eye, np.float32([[x, y, 0] for x, y in square]))[None], live.now.result[0])[0])
+    for spot in [*at(phone()), at(phone())[0]]:
+        live.click(spot)
+    around = lambda: np.linalg.norm(np.diff(np.float32(live.path), axis=0), axis=1).sum()
+    first, area = around(), cv.contourArea(np.float32(live.path))
+    for i in range(120):
+        spot = min(40, i)
+        now = feed(live, scene(phone(), (spot, -spot / 2, 0, 0, 0)))
+    pixels = cv.perspectiveTransform(np.float32([now.path]), np.linalg.inv(now.result[0]))[0]
+    slip = np.abs(pixels[:4] - see(phone(), np.float32([[x, y, 0] for x, y in square]))).max()
+    print(f"  around the bar {first:.1f} mm (true 200), {area:.0f} mm2 (true 1600), {slip:.1f} px off after moving the ruler")
+    assert abs(first - 200) < 3 and abs(area - 1600) < 50 and abs(around() - 200) < 3 and slip < 5
+    assert now.path[0] is now.path[-1], "the shape opened"
+    live.undo()
+    assert len(live.path) == 4
+
+
+def test_card_outline_repairs_itself():
+    """After a finger hid one side, the outline must grow back to the whole card."""
+    from card import follow_card
+    photo, worst = scene(phone(), None, card=(0, 0, 10)), 0
+    truth = see(phone(), flat(card_plane, 0, 0, 10))
+    for side in range(4):
+        for cut in (.1, .2):
+            where = truth.copy()
+            where[side] += cut * (truth[side - 1] - truth[side])
+            where[(side + 1) % 4] += cut * (truth[(side + 2) % 4] - truth[(side + 1) % 4])
+            for _ in range(3):
+                _, where = follow_card(photo, photo, where, None)
+            worst = max(worst, np.abs(where - truth).max())
+    print(f"  worst corner {worst:.1f} px off after losing 10% or 20% of any side")
+    assert worst < 3
 
 
 def test_object_taken_and_put_back():
@@ -387,8 +446,8 @@ def play(live, screen, key):
     """What run() does with a key."""
     if key == "c":
         live.switch()
-    if key == "o":
-        live.pick()
+    if key in "olp":
+        live.use({"o": "object", "l": "lines", "p": "paint"}[key])
     if key == "r":
         live.reset()
     if key == "m":
@@ -409,8 +468,8 @@ def play(live, screen, key):
 def test_random_keys_and_mouse():
     """Mash everything for 400 frames. Nothing may crash."""
     random.seed(1)
-    live, screen, show = start(card=(-60, -95, 10)), Screen(), guide.Guide(Screen())
-    show.screen = screen
+    live, screen, show = start(card=(-60, -95, 10)), Screen(), None
+    show = guide.Guide(screen, live)
     show.toggle()
     captures = []
     for i in range(400):
@@ -421,7 +480,7 @@ def test_random_keys_and_mouse():
         if live.capture and live.capture.folder not in captures:
             captures.append(live.capture.folder)
         if random.random() < .2:
-            play(live, screen, random.choice("c o r m 1 2 3 s h d".split() + [" "]))
+            play(live, screen, random.choice("c o l p r m 1 2 3 s h d".split() + [" "]))
         if random.random() < .1:
             show.move(random.choice((-1, 1)))
         if random.random() < .4:
@@ -429,7 +488,11 @@ def test_random_keys_and_mouse():
             for event in random.choice(((cv.EVENT_LBUTTONDOWN, cv.EVENT_LBUTTONUP), (cv.EVENT_MOUSEWHEEL,),
                                         (cv.EVENT_LBUTTONDOWN, cv.EVENT_MOUSEMOVE, cv.EVENT_LBUTTONUP))):
                 spot = screen.mouse(event, x, y, random.choice((-1, 1)))
-                if spot is not None:
+                if isinstance(spot, str):
+                    show.move(1) if spot == "Skip" else show.move(-1) if spot == "Back" else show.toggle() if spot == "Close" else live.use(spot)
+                elif isinstance(spot, list):
+                    live.paint(spot)
+                elif spot is not None:
                     live.click(spot)
                 x = min(x + 30, screen.canvas.shape[1] - 1)
     for folder in captures:
@@ -461,7 +524,7 @@ def test_guided_demo(card=False):
     """Do what DEMO.md says, step by step, and see every step being ticked off."""
     script = re.findall(r"^\| (\d+) \| (.+?) \|", Path("DEMO.md").read_text(), re.M)
     assert len(script) == len(guide.STEPS), "DEMO.md and guide.py have different steps"
-    for (number, do), (key, title, _, _) in zip(script, guide.STEPS):
+    for (number, do), (key, title, *_) in zip(script, guide.STEPS):
         keys = re.findall(r"\*\*(.)\*\*", do)
         assert [k.lower() for k in keys] == ([key] if key else []), f"step {number}: wrong key in DEMO.md"
         words = do.replace("*", "").split(",")[0]
@@ -470,10 +533,10 @@ def test_guided_demo(card=False):
     live.camera = "drawn"
     if card:
         live.switch()
-    show = guide.Guide(screen)
+    show = guide.Guide(screen, live)
     show.toggle()
     sway = spot = 0
-    for i, (key, title, _, _) in enumerate(guide.STEPS):
+    for i, (key, title, *_) in enumerate(guide.STEPS):
         assert show.step == i
         for frame in range(400):
             if "another spot" in title:
@@ -484,6 +547,10 @@ def test_guided_demo(card=False):
                 click_bar(live, eye)
             if key and frame == 5:
                 play(live, screen, key)
+            if key == "l" and frame in (8, 10, 12):
+                live.click(cv.perspectiveTransform(see(eye, [[frame * 10 - 100, 75, 0]])[None], live.now.result[0])[0, 0])
+            if key == "p" and frame == 10:
+                stroke(live, eye, [(-30, 72), (30, 78)])
             if key == "o" and frame == 10:
                 live.click(cv.perspectiveTransform(see(eye, [[0, 75, 0]])[None], live.now.result[0])[0, 0])
                 live.sizer.join()
@@ -491,6 +558,7 @@ def test_guided_demo(card=False):
             if key == "3" and frame == 20:
                 for event, x in ((cv.EVENT_LBUTTONDOWN, 300), (cv.EVENT_MOUSEMOVE, 340), (cv.EVENT_LBUTTONUP, 340)):
                     screen.mouse(event, x, 300, 0)
+                    show.watch(now)
             eye = phone(40 + 8 * np.sin(sway/40), 35 * np.sin(sway/45), 420, 30 * np.sin(sway/30))
             now = feed(live, scene(eye, (0, 0, 0, 0, 0) if card else (spot, -spot / 2, 0, 0, 0), card=(-60 - spot * card, -95, 10)))
             show.watch(now)

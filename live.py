@@ -20,12 +20,18 @@ from table import Table, pose
 from tracker import Shape, align, bill_plane, carry, extract, stabilize
 
 
+# What a click does, and what to tell the user before the first one.
+HINTS = {"line": None, "lines": "Click points. They connect", "object": "Click an object",
+         "paint": "Paint over an object"}
+
+
 class Live:
     def __init__(self, camera=None, photo=None):
         self.camera, self.raw = camera, photo
         self.now = None  # what the window shows
         self.problem = None
         self.beat = time.time()  # when the last frame was done
+        self.mode = "line"  # one of HINTS
         self.want = "any"  # which ruler to look for: any, bill or card
         self.photo = None
         self.paused, self.running = False, True
@@ -52,12 +58,18 @@ class Live:
         self.clicks, self.boxes, self.count = [], [], 0
         self.anchor = self.memory = self.saved = None
         self.lost = False
-        self.picking = self.thing = None  # an object being sized, and (box, length, width) of it
+        self.path = []  # connected points, in mm on the table
+        self.thing = None  # the object that was sized
+        self.hint = HINTS[self.mode]
 
     def switch(self):
         """Measure with the card instead of the bill, or the other way around."""
         self.want = "card" if self.side != "card" else "bill"
         self.forget()
+
+    def any_ruler(self):
+        """Accept whichever ruler is there, if the chosen one is not."""
+        self.want = "any"
 
     def pause(self):
         self.paused = not self.paused
@@ -75,37 +87,64 @@ class Live:
         """Add one end of the line. spot is in mm on the table."""
         if not self.result:
             return
-        if self.picking and self.sizer and self.sizer.is_alive():
-            return  # still busy with the last click
-        if self.picking:
-            self.picking = "Measuring the object..."
-            pixel = cv.perspectiveTransform(np.float32([[spot]]), np.linalg.inv(self.result[0]))[0, 0]
-            self.sizer = threading.Thread(target=self.size, args=(self.photo, pixel, self.result[0], self.table.version), daemon=True)
-            self.sizer.start()
-            return
-        self.thing = None
+        if self.mode in ("object", "paint"):
+            return self.paint([spot])
+        if self.mode == "lines":
+            return self.connect(spot)
         if self.lost or len(self.clicks) == 2:
             self.clear()
         self.clicks = [*self.clicks, spot]
         self.anchor = remember(extract(self.photo), self.result[0], self.clicks, self.photo.shape)
         self.memory = learn(self.photo, self.result[0], self.clicks)
 
-    def pick(self):
-        """The next click measures a whole object, or goes back to normal clicks."""
-        self.picking = None if self.picking else "Click a flat object"
+    def use(self, mode):
+        """Choose what a click does. Choosing the same thing again goes back to the simple line."""
+        self.mode = "line" if mode == self.mode else mode
+        self.path, self.thing, self.hint = [], None, HINTS[self.mode]
 
-    def size(self, photo, pixel, H, version):
-        """Find the outline of the clicked object. Takes a second, so it runs beside the video."""
-        from segment import measure_object  # loaded late, because the network takes a moment to open
-        self.ask(self.sized, measure_object(photo, pixel, H), version)
+    def connect(self, spot):
+        """Add a point to the connected lines. A click on the first point closes the shape."""
+        closed = len(self.path) > 3 and self.path[0] is self.path[-1]
+        if closed:
+            self.path = []
+        if len(self.path) > 2:
+            near = cv.perspectiveTransform(np.float32([[self.path[0], spot]]), np.linalg.inv(self.result[0]))[0]
+            if cv.norm(near[0], near[1]) < 14:  # pixels
+                spot = self.path[0]
+        self.path = [*self.path, spot]
+
+    def undo(self):
+        """Take back the last point."""
+        self.path = self.path[:-1]
+
+    def paint(self, stroke):
+        """Measure the object under these spots. One spot is a click, many are a brush stroke."""
+        if not self.result or self.sizer and self.sizer.is_alive():
+            return  # still busy with the last one
+        self.thing, self.hint = None, "Measuring..."
+        # Ten spots spread over the stroke tell the network enough.
+        stroke = np.float32(stroke)[np.linspace(0, len(stroke) - 1, min(10, len(stroke))).astype(int)]
+        pixels = cv.perspectiveTransform(stroke[None], np.linalg.inv(self.result[0]))[0]
+        self.sizer = threading.Thread(target=self.size, args=(self.photo, pixels, self.result, self.table.version), daemon=True)
+        self.sizer.start()
+
+    def size(self, photo, pixels, result, version):
+        """Find the object and its size. Takes a second or two, so it runs beside the video."""
+        try:
+            from segment import measure_object  # loaded late, because the network takes a moment to open
+            found = measure_object(photo, pixels, result, depth=True)
+        except Exception as problem:  # a missing model must not stop the video
+            print("Could not measure the object:", problem, flush=True)
+            found = None
+        self.ask(self.sized, found, version)
 
     def sized(self, found, version):
-        if not self.picking:
-            return  # cancelled while it was busy
+        if self.mode not in ("object", "paint"):
+            return  # another mode was chosen while it was busy
         if found and version == self.table.version:
-            self.thing, self.picking = found[:3], None
+            self.thing, self.hint = found, None
         else:
-            self.picking = "No clear object there. Click another"
+            self.hint = "Not sure what that is. Try again"
 
     def ask(self, action, *details):
         self.todo.put((action, details))
@@ -249,7 +288,17 @@ class Live:
         """Hand a finished result to the window in one go."""
         photo, result, bill = self.photo, self.result, self.bill
         if self.table.version != self.version:
-            self.thing, self.version = None, self.table.version  # its place in mm is no longer right
+            self.version, change = self.table.version, self.table.change
+            if change is None:
+                self.thing, self.path = None, []  # we do not know where they are now
+            else:  # the mm start at another place, so bring everything along
+                move = lambda points: cv.perspectiveTransform(np.float32([points]), change)[0]
+                closed = len(self.path) > 3 and self.path[0] is self.path[-1]
+                self.path = list(move(self.path)) if self.path else []
+                if closed:
+                    self.path[-1] = self.path[0]
+                if self.thing:
+                    self.thing = SimpleNamespace(**{**vars(self.thing), "box": move(self.thing.box), "outline": move(self.thing.outline)})
         outline = None
         if result and bill:
             # The outline belongs to the bill's own surface. Draw it through the picture.
@@ -264,4 +313,4 @@ class Live:
             lost=self.saved[1][0] if self.lost and self.saved else None, paused=self.paused,
             side=self.side if bill else None, eye=eye,
             moving=self.table.moving, flat=bool(result and bill and self.table.still() > 1),
-            version=self.table.version, thing=self.thing, picking=self.picking, note=self.capture.note() if self.capture else None)
+            version=self.table.version, thing=self.thing, path=self.path, mode=self.mode, hint=self.hint, note=self.capture.note() if self.capture else None)

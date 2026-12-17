@@ -15,6 +15,7 @@ from tracker import bill_plane
 
 FONT = cv.FontFace("sans")
 BACK = (8, 8, 8)
+YELLOW = (0, 220, 255)
 GREEN, ORANGE, WHITE, GRAY = (110, 225, 90), (50, 140, 255), (245, 245, 245), (150, 150, 150)
 GAP, BAR = 6, 76  # pixels between the pictures, and the height of the bottom bar
 FLY, HINT = 1.8, 2.6  # seconds for the opening flight, and for the wiggle that shows you can turn it
@@ -22,7 +23,10 @@ REACH = 330  # show the table this many mm around the ruler
 NAMES = {"dollar": "$1 bill", "dollar_back": "$1 bill (back)", "hundred": "$100 bill",
          "hundred_back": "$100 bill (back)", "card": "Card"}
 VIEWS = {"camera": "Camera", "overhead": "Overhead", "table": "3D"}
-HELP = [("Click", "measure between two points"), ("O, then click", "measure a whole object"),
+MODES = {"line": "Line", "lines": "Connect", "object": "Object", "paint": "Paint"}  # the buttons in the bar
+BUTTON = 84  # width of a button
+HELP = [("Click", "measure between two points"), ("L, then click", "connected lines (Backspace: undo)"),
+        ("O, then click", "size of a whole object, also 3D"), ("P, then drag", "paint over an object to size it"),
         ("Click a small view", "make it the big one"), ("1  2  3", "camera, overhead, 3D"),
         ("Drag / scroll in 3D", "turn / zoom"), ("S", "spin the 3D view"),
         ("D", "show or hide the charts"), ("C", "use the bill or the card"), ("R", "start over"), ("Space", "pause"), ("V", "save a photo"),
@@ -153,10 +157,12 @@ def render(photo, result, matrix, clicks, boxes, outline=bill_plane, view=None):
     place = lambda points: cv.perspectiveTransform(np.float32([points]), matrix)[0]
     if outline is not None:
         line(view, place(outline), GREEN, 2, True)
-    for box, length, width in boxes:
-        line(view, place(box), (0, 220, 255), 2, True)
-        tag(view, f"{length:.0f} x {width:.0f} mm", place(box).mean(0))
-    if not clicks:
+    for thing in boxes:
+        line(view, place(thing.outline), YELLOW, 1, True)
+        line(view, place(thing.box), YELLOW, 2, True)
+        if not thing.height:
+            tag(view, sizes(thing), place(thing.box).mean(0))
+    if not len(clicks):
         return view, None
     ends = place(clicks)
     line(view, ends, ORANGE, 3)
@@ -168,6 +174,38 @@ def render(photo, result, matrix, clicks, boxes, outline=bill_plane, view=None):
     length = cv.norm(clicks[1] - clicks[0])
     tag(view, f"{length:.1f} mm", ends.mean(0) - [0, 22])
     return view, length
+
+
+def sizes(thing):
+    """The size of an object in words. Heights are a guess by a network, so they get an 'about'."""
+    tall = f" x {thing.height:.0f}" if thing.height else ""
+    return f"{thing.length:.0f} x {thing.width:.0f}{tall} mm"
+
+
+def block(view, thing, P):
+    """Draw a standing object as a 3D box. P takes 3D mm to pixels, and up is negative z."""
+    if not thing or not thing.height:
+        return
+    floor = project(P, np.c_[thing.box, np.zeros(4)])
+    top = project(P, np.c_[thing.box, np.full(4, -thing.height)])
+    line(view, top, YELLOW, 2, True)
+    for low, high in zip(floor, top):
+        line(view, [low, high], YELLOW, 2)
+    tag(view, sizes(thing), top.mean(0))
+
+
+def chain(view, path, matrix):
+    """Draw the connected lines, each with its length."""
+    if not path:
+        return
+    spots = cv.perspectiveTransform(np.float32([path]), matrix)[0]
+    line(view, spots, ORANGE, 3)
+    for spot in spots:
+        cv.circle(view, spot.round().astype(int), 6, WHITE, -1, cv.LINE_AA)
+        cv.circle(view, spot.round().astype(int), 4, ORANGE, -1, cv.LINE_AA)
+    for a, b, p, q in zip(path, path[1:], spots, spots[1:]):
+        if cv.norm(p - q) > 60:  # no room on a short one
+            tag(view, f"{cv.norm(np.subtract(a, b)):.1f}", (p + q) / 2)
 
 
 def tag(view, text, at):
@@ -203,6 +241,8 @@ class Screen:
         self.frame = None  # part of the table being shown
         self.yaw, self.pitch, self.zoom = .5, .95, 1.
         self.spin = self.help = self.moved = self.stale = False
+        self.mode, self.stroke, self.painting = "line", [], None  # painting: the view being painted on
+        self.buttons = {}  # name -> rectangle on the canvas
         self.drag = self.canvas = self.shown = self.opened = self.note = None
         self.turned = False  # has the 3D view been dragged yet?
         self.places, self.matrices = {}, {}
@@ -239,7 +279,9 @@ class Screen:
         self.layout(photo.shape)
         if self.stale:
             self.canvas[:] = BACK  # wipe what the help left between the views
-        self.stale, self.shown = False, now
+        self.stale, self.shown, self.mode = False, now, now.mode
+        if fresh:
+            self.buttons = {}  # each button is added again when it is drawn
         if result:
             self.frame = glide(self.frame, framing(photo.shape, result))
             self.waiting = self.waiting or time.time()
@@ -262,10 +304,13 @@ class Screen:
             elif name == "overhead":
                 matrix = self.matrices[name] = overhead(self.frame, (w, h))
                 view, _ = render(photo, result, matrix, clicks, things, now.outline, flat_view(photo, result, matrix, (w, h)))
+                chain(view, now.path, matrix)
             else:
                 view = self.table(now, clicks, (w, h), seconds)
             write(view, VIEWS[name], (12, 24), (0, 0, 0), 15, 700)
             write(view, VIEWS[name], (11, 23), WHITE, 15, 700)
+            if name == self.painting and len(self.stroke) > 1 and name in self.matrices:
+                line(view, cv.perspectiveTransform(np.float32([self.stroke]), self.matrices[name])[0], YELLOW, 12)
             if note and not x:
                 self.strip(view, note)
             self.canvas[y:y+h, x:x+w] = view
@@ -280,7 +325,7 @@ class Screen:
 
     def strip(self, view, note):
         """One instruction at the bottom of the big view."""
-        title, more, part, done = note
+        title, more, part, done, *buttons = note
         h, w = view.shape[:2]
         area = view[h-74:]
         area[:] = area // 6 + np.uint8([22, 20, 18])
@@ -292,7 +337,19 @@ class Screen:
             line(area, np.array([[27, 38], [32, 44], [42, 32]]), (20, 20, 20), 3)
             x = 62
         write(area, title, (x, 33), WHITE, 22, 700)
-        write(area, more, (x, 58), (200, 200, 200), 16)
+        warning = more.startswith("! ")
+        write(area, more.removeprefix("! "), (x, 58), (80, 190, 255) if warning else (200, 200, 200), 16, 600 if warning else 400)
+        for i, name in enumerate(reversed(buttons)):
+            left = w - 14 - (i + 1) * (BUTTON + 8)
+            self.button(area, name, (left, 20), False, h - 74)
+
+    def button(self, area, name, at, on, down=0):
+        """Draw a button and remember where it is. down: how far the area is from the top of the canvas."""
+        x, y = at
+        cv.rectangle(area, (x, y), (x + BUTTON, y + 32), GREEN if on else (62, 58, 54), -1, cv.LINE_AA)
+        wide = cv.getTextSize((0, 0), name, (0, 0), FONT, 15, 600)[2]
+        write(area, name, (x + (BUTTON - wide) / 2, y + 22), (20, 20, 20) if on else WHITE, 15, 600)
+        self.buttons[name] = x, y + down, BUTTON, 32
 
     def camera(self, now, clicks, size):
         view, _ = render(now.photo, now.result, None, clicks, [now.thing] if now.thing else [], now.outline)
@@ -300,6 +357,9 @@ class Screen:
             # A lost line stays gray where it was last seen.
             line(view, cv.perspectiveTransform(np.float32([now.clicks]), np.linalg.inv(now.lost))[0], (170, 170, 170), 3)
         if now.result:
+            chain(view, now.path, np.linalg.inv(now.result[0]))
+            R, t, K = pose(now.photo.shape, now.result[0])
+            block(view, now.thing, K @ np.c_[R, t])
             h, w = now.photo.shape[:2]
             self.matrices["camera"] = np.diag([size[0] / w, size[1] / h, 1]) @ np.linalg.inv(now.result[0])
         return view if view.shape[1] == size[0] else cv.resize(view, size, interpolation=cv.INTER_AREA)
@@ -331,6 +391,8 @@ class Screen:
         else:
             view = flat_view(photo, result, matrix, size, seconds >= FLY, view)
         view, _ = render(photo, result, matrix, clicks, [now.thing] if now.thing else [], now.outline, view)
+        chain(view, now.path, matrix)
+        block(view, now.thing, P)
         if seconds < FLY:
             return view
         blue = (235, 190, 120)
@@ -339,6 +401,8 @@ class Screen:
         for corner in base:
             line(view, [tip, corner], blue)
         line(view, base, blue, 2, True)
+        away = np.linalg.norm(now.eye - [*cv.perspectiveTransform(np.float32([[result[1].mean(0)]]), result[0])[0, 0], 0])
+        write(view, f"Phone {away / 10:.0f} cm away", (45 if size[0] < 500 else 50, 23), blue, 15, 600)
         if wiggle:
             hand(view, size[0] / 2 - 90 * wiggle, size[1] * .8, min(1, 4 * (HINT - seconds + FLY), 4 * (seconds - FLY)))
             write(view, "Drag to turn", (size[0] / 2 - 42, size[1] * .8 + 50), WHITE, 15, 600)
@@ -347,11 +411,17 @@ class Screen:
     def bar(self, bar, now):
         bar[:] = BACK
         length = cv.norm(now.clicks[1] - now.clicks[0]) if len(now.clicks) == 2 and now.lost is None else None
-        if now.picking:
-            write(bar, now.picking, (14, 46), WHITE, 22)
-        elif now.thing:
-            end = write(bar, f"{now.thing[1]:.0f} x {now.thing[2]:.0f} mm", (14, 50), WHITE, 40, 700)[0]
-            write(bar, "whole object", (end + 16, 49), GRAY, 22)
+        if now.thing:
+            end = write(bar, sizes(now.thing), (14, 50), WHITE, 40, 700)[0]
+            write(bar, "about" if now.thing.height else "flat", (end + 14, 49), GRAY, 20)
+        elif len(now.path) > 1:
+            steps = np.diff(np.float32(now.path), axis=0)
+            end = write(bar, f"{np.linalg.norm(steps, axis=1).sum():.1f} mm", (14, 50), WHITE, 40, 700)[0]
+            closed = len(now.path) > 3 and now.path[0] is now.path[-1]
+            write(bar, f"around, {cv.contourArea(np.float32(now.path)) / 100:.1f} cm2 inside" if closed
+                  else f"total of {len(steps)}. Click the first point to close", (end + 14, 49), GRAY, 18)
+        elif now.hint and now.result:
+            write(bar, now.hint, (14, 46), WHITE, 22)
         elif length:
             end = write(bar, f"{length:.1f} mm", (14, 50), WHITE, 40, 700)[0]
             write(bar, f"{length / 1000:.4f} m", (end + 16, 49), GRAY, 22)
@@ -360,12 +430,14 @@ class Screen:
         elif now.result:
             write(bar, "Click the other end" if now.clicks else "Click two points to measure", (14, 46), GRAY, 22)
         else:
-            write(bar, "Lay a $1 bill, a $100 bill or a bank card flat in view", (14, 46), GRAY, 22)
+            write(bar, "Lay a $1 bill, $100 bill or bank card flat in view", (14, 46), GRAY, 22)
         text = NAMES.get(now.side, "Table remembered" if now.result else "Looking...")
         if now.moving:
             text = "Ruler moving"
         text = "Paused" if now.paused else text
         w = bar.shape[1]
+        for i, (mode, name) in enumerate(MODES.items()):
+            self.button(bar, name, (w - 640 + i * (BUTTON + 6), 24), mode == now.mode, now.photo.shape[0])
         cv.circle(bar, (w - 270, 40), 6, GREEN if now.side and not now.paused else (0, 190, 255), -1, cv.LINE_AA)
         write(bar, text, (w - 256, 46), WHITE, 18, 600)
         write(bar, "H  help", (w - 70, 46), GRAY, 16)
@@ -394,8 +466,26 @@ class Screen:
 
     def mouse(self, event, x, y, flags):
         """Handle turning and switching views. Returns the clicked spot in mm, if any."""
+        if event == cv.EVENT_LBUTTONDOWN:
+            for name, (left, top, w, h) in self.buttons.items():
+                if left <= x < left + w and top <= y < top + h:
+                    return next((mode for mode, text in MODES.items() if text == name), name)
+            if self.note and self.canvas is not None and y < self.places[self.order[0]][3] and y > self.places[self.order[0]][3] - 74 and x < self.places[self.order[0]][2]:
+                return  # the instruction covers this part of the picture
         name, spot = self.find(x, y)
         big = name == self.order[0]
+        if self.painting:
+            # Every mouse move adds a spot to the stroke. Letting go finishes it.
+            if name == self.painting and name in self.matrices:
+                self.stroke.append(self.spot(name, spot))
+                self.stale = True
+            if event == cv.EVENT_LBUTTONUP:
+                self.painting, stroke, self.stroke, self.stale = None, self.stroke, [], True
+                return stroke or None
+            return
+        if event == cv.EVENT_LBUTTONDOWN and big and self.mode == "paint" and name != "table" and name in self.matrices:
+            self.painting, self.stroke = name, [self.spot(name, spot)]
+            return
         if event == cv.EVENT_MOUSEWHEEL and name == "table":
             self.zoom = float(np.clip(self.zoom * (1.1 if flags > 0 else 1 / 1.1), .5, 4))
             self.stale = True
