@@ -19,7 +19,7 @@ moves on by itself. Right arrow skips a step, left arrow goes back.
 | 9 | Lay the bill back on the table | It sees that the bill is flat on the table again. |
 | 10 | Press **C** | A bank card works too. It has no known print, so the app looks for four straight sides with the right shape. A card cannot crease. |
 | 11 | Press **C** again | Back to the bill. Front and back of the $1 and the $100 work. |
-| 12 | Press **M**, then move the phone around | It takes 8 photos from different places. Then it compares our homography with COLMAP, the classical 3D method, and DA3 and VGGT, the new AI methods. |
+| 12 | Press **M**, then move the phone around | It takes 8 photos from different places. Then it compares our homography with COLMAP, the classical 3D method, and DA3, a new AI method. VGGT is too big for this Mac, so its result comes from Colab. |
 
 In the comparison window, click both ends of something flat, then both ends of the top of the box.
 On the table all methods agree. On the box the homography reads too long, because it assumes

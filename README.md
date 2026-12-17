@@ -4,17 +4,24 @@ Measure real objects in a photo or live video, using a $1 bill, a $100 bill or a
 
 | File | What it does |
 |---|---|
-| `bill.py` | The app: main loop, measuring, drawing, keys |
+| `bill.py` | Starts the camera and the window, and handles the keys |
+| `live.py` | One frame at a time: find the ruler, follow the table, move the line along |
+| `screen.py` | Draws the camera, overhead and 3D views |
+| `guide.py` | The guided demo and the automatic photo capture |
 | `finder.py` | Finds a bill anywhere in a photo with XFeat, in the background |
 | `tracker.py` | Follows the bill from frame to frame with optical flow |
 | `edges.py` | Moves the drawn outline onto the real paper edge |
-| `card.py` | Finds a bank card from its shape |
-| `recover.py` | Finds a clicked object again after it was moved |
+| `card.py` | Finds and follows a bank card from its shape |
+| `table.py` | Remembers the table itself, so the bill can be lifted |
+| `lines.py`, `recover.py` | Keep the line on its object, and find the object again after it was moved |
+| `segment.py` | Finds the outline of a clicked object with MobileSAM |
+| `relief.py` | Gives the live 3D view real heights with Depth Anything 3 |
 | `pose.py` | Camera calibration, then live tilt and distance with EPnP |
-| `recon.py` | COLMAP, DA3 and VGGT, all converted to inches with the bill |
+| `recon.py` | COLMAP, DA3 and VGGT, all converted to mm with the bill |
 | `compare.py` | Every method on one line, with a 3D view you can turn |
 | `vggt_colab.ipynb` | Runs VGGT on a Colab GPU and saves the result for `compare.py` |
-| `check.py`, `check3d.py` | Tests with known answers |
+| `check.py`, `check3d.py`, `check_live.py` | Tests with known answers |
+| `DEMO.md` | The script for the live demo |
 
 ## Setup
 
@@ -23,8 +30,10 @@ Measure real objects in a photo or live video, using a $1 bill, a $100 bill or a
     mkdir -p models && cd models
     curl -LO https://huggingface.co/onnx-community/depth-anything-v3-small/resolve/main/onnx/model.onnx
     curl -LO https://huggingface.co/onnx-community/depth-anything-v3-small/resolve/main/onnx/model.onnx_data
+    curl -Lo mobilesam_encoder.onnx https://huggingface.co/HRusby/mobilesam-onnx/resolve/main/onnx/vision_encoder.onnx
+    curl -Lo mobilesam_decoder.onnx https://huggingface.co/HRusby/mobilesam-onnx/resolve/main/onnx/prompt_encoder_mask_decoder.onnx
 
-The last two files are Depth Anything 3 Small (105 MB, Apache 2.0).
+These are Depth Anything 3 Small (105 MB) and MobileSAM (44 MB), both Apache 2.0.
 
 ## Live webcam
 
@@ -33,18 +42,27 @@ Open `Webcam.command` to use the first camera named iPhone on this Mac, or run
 up) or card on the same flat surface as the object, then click two points. If the app stops,
 `Webcam.command` starts it again, and it reloads by itself when a code file is saved.
 
+Press **G** for the guided demo. It says what to do, checks that it happened and moves on.
+[DEMO.md](DEMO.md) has the same steps with what to say.
+
 | Key | Action |
 |---|---|
-| Space | Pause or resume |
-| A | Automatic boxes around rectangles |
-| B | Overhead view. Press again to go back and click |
+| Click twice | Measure between two points |
+| O, then click | Measure the length and width of a whole object |
+| 1, 2, 3 | Make the camera, overhead or 3D view the big one. Clicking a small view does the same |
+| Drag, scroll | Turn and zoom the 3D view. S keeps it spinning |
 | C | Switch between the bill and the card as the ruler |
-| 3 | Open this frame in the 3D comparison |
+| R | Start over |
+| Space | Pause or resume |
+| G | Guided demo. Right arrow skips a step, left arrow goes back |
+| M | Take 8 photos while you move the phone, then compare the 3D methods |
 | V | Save a full photo to `captures/` |
-| R | Clear the line |
+| H | Help |
 | Q | Quit |
 
-The line follows the object. Gray means tracking was lost and shows the last position.
+The line follows the object. Gray means it was lost and shows the last position.
+
+If the picture is too narrow, pick the 0.5x or 1x camera in the iPhone's own controls, or raise the phone.
 
 ### How the live view works
 
@@ -57,7 +75,13 @@ The line follows the object. Gray means tracking was lost and shows the last pos
 3. **Covered corners.** A corner that shows little print is placed from memory: how the spots still
    in view moved since the whole bill was last visible.
 4. **Card.** A card has no print we know, so we look for four straight sides that could be a
-   3.370 x 2.125 inch rectangle seen by a camera.
+   85.60 x 53.98 mm rectangle seen by a camera. It is followed by its print and its edges,
+   and an edge under a hand is placed where it was on the table.
+5. **Two surfaces.** One bill gives one flat surface. Up to 200 spots on the table are followed
+   separately. When the bill leaves its place, the table keeps its own matrix, and the bill's
+   position in 3D gives its height above the table.
+6. **3D view.** Depth Anything 3 guesses the height of every pixel, in the background. The ruler
+   turns that into mm. It is only for looking: lengths never use it.
 
 A card is flat and stiff, so it is a better ruler than a creased bill.
 
@@ -71,13 +95,13 @@ multi-view and COLMAP. Use one folder per scene and take 8 to 15 overlapping pho
 moving the camera between them instead of only turning it. Nothing in the scene may
 move. For VGGT, follow the steps in `vggt_colab.ipynb`.
 
-Click two points. Drag the right side to turn the scene. Keys 1 to 9 switch clouds,
-H colors by height, S spins, + and - zoom, R clears and Q quits.
+Click two points in the photo. Click the name of a method to see its 3D result. Drag to turn
+and scroll to zoom.
 
 ### How it works
 
 1. Each 3D method gives a depth for every pixel, in its own unknown units.
-2. Points on the bill are matched to their true positions in inches. Umeyama's method
+2. Points on the bill are matched to their true positions in mm. Umeyama's method
    finds the scale, rotation and shift between them. Now all methods share one
    coordinate system where the bill is height zero.
 3. **Bill fit** is how far the rebuilt bill is from a perfect one. Lower is better.
@@ -111,8 +135,11 @@ the middle of the bill. Space freezes the corrected image.
 
     .venv/bin/python check.py
     .venv/bin/python check3d.py
+    .venv/bin/python check_live.py
 
-These test the code on one ruler photo and on drawn scenes. They are not an evaluation
+`check_live.py` runs the real app on drawn video: a still bill in bright and dark light, a moving
+phone, a hand over a corner or the card, a lifted bill, an object taken away and put back, random
+keys, and the whole guided demo. These test the code on one ruler photo and on drawn scenes. They are not an evaluation
 on real photos.
 
 ## Sources
@@ -122,6 +149,7 @@ on real photos.
 [$100 front](https://commons.wikimedia.org/wiki/File:Obverse_of_the_series_2009_$100_Federal_Reserve_Note.jpg) ·
 [$100 back](https://commons.wikimedia.org/wiki/File:New100back.jpg) ·
 [XFeat](https://github.com/verlab/accelerated_features) (Apache 2.0, converted to `models/xfeat.onnx`) ·
+[MobileSAM](https://github.com/ChaoningZhang/MobileSAM) (Apache 2.0) ·
 [Ruler photo](https://yahoo.aleado.com/lot?auctionID=s1105458365) ·
 [COLMAP](https://github.com/colmap/colmap) ·
 [Depth Anything 3](https://github.com/bytedance-seed/depth-anything-3) ·
