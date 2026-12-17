@@ -2,7 +2,7 @@
 
 Open Webcam.command to use the first camera named iPhone on this Mac.
 No checkerboard required. Place the bill face up beside a separate flat rectangle
-on a plain contrasting surface. Green outlines the bill. Yellow boxes show estimated
+on a plain contrasting surface. Green outlines the bill. Press A to toggle yellow automatic boxes (off by default live). They show estimated
 dimensions in inches. Verify the outlines before trusting the numbers.
 
 Space pauses or resumes. Click two points in the camera view. B toggles the overhead
@@ -41,3 +41,8 @@ Points still need to lie on the bill plane.
 
 Press B with a clear bill to lock overhead framing. Press B again to return to
 the camera. Moving outside the original frame can leave black borders.
+
+A blue outline marks one elongated colored body against a neutral background.
+Click both ends, including tips beyond the outline. Gray means the last position
+is held until a similar body returns or you press R. Check identity after a gap.
+The line preserves the initial length. Raised objects introduce perspective error.

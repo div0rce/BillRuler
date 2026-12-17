@@ -113,18 +113,24 @@ def attach(box, clicks):
     offset = np.float32(clicks) - box.mean(0)
     if np.max(abs(offset @ axis)) < length:
         if np.max(abs(offset @ np.array([-axis[1],axis[0]]))) < length*.26:
-            return box, list(clicks)
+            return [box, list(clicks), box]
 
 
 def transfer(anchor, box):
     if anchor is None or box is None:
         return []
-    old, points = anchor
-    aligned = min((np.roll(box,i,axis=0) for i in range(4)), key=lambda b: cv.norm(b-old))
-    transform, _ = cv.estimateAffinePartial2D(old, aligned)
-    if transform is None or not .86 < cv.norm(transform[0,:2]) < 1.14:
+    old, points, last = anchor
+    aligned = min((np.roll(box,i,axis=0) for i in range(4)), key=lambda b: cv.norm(b-last))
+    sides = lambda b: np.linalg.norm(b[1:3]-b[:2], axis=1)
+    if not np.allclose(sides(old), sides(aligned), rtol=.17):
         return []
-    return list(cv.transform(np.float32([points]), transform)[0])
+    anchor[2] = aligned
+    # Use the last orientation for matching and the original length to avoid drift.
+    i = sides(old).argmax()
+    a, b = (edge[i+1]-edge[i] for edge in (old, aligned))
+    angle = np.arctan2(b[1], b[0]) - np.arctan2(a[1], a[0])
+    rotation = cv.getRotationMatrix2D((0,0), -np.degrees(angle), 1)[:,:2]
+    return list(np.float32((points-old.mean(0)) @ rotation.T + aligned.mean(0)))
 
 
 def follow(before, after, old, new, boxes, clicks):
@@ -245,10 +251,11 @@ def run(path):
         raw = cv.imread(path)
         if raw is None:
             sys.exit("Cannot read photo")
-    title = "BillRuler | Space: pause/resume   B: overhead   R: reset   Q: quit"
+    title = "BillRuler | Space: pause/resume   B: overhead   A: auto boxes   R: reset   Q: quit"
     clicks = []
     top = None
     colored = anchor = None
+    automatic = camera is None
     frozen = False
     saved = None
     lost = None
@@ -281,14 +288,15 @@ def run(path):
             if result and result[2] >= .32:
                 colored = body(photo, result)
                 source = saved or (before, old, boxes)
-                predicted, tracked = follow(source[0], photo, source[1], result, source[2], clicks)
+                predicted, tracked = follow(source[0], photo, source[1], result, source[2],
+                                            clicks if anchor is None else [])
                 boxes = list(smooth_boxes(predicted, objects(photo, result)))
-                if clicks and not tracked:
+                if clicks and anchor is None and not tracked:
                     tracked = reacquire(source[2], boxes, clicks)
                 if anchor is not None:
-                    attached = transfer(anchor, colored)
-                    if attached:
-                        tracked = attached
+                    tracked = transfer(anchor, colored)
+                    if not tracked:
+                        colored = None
                 for prediction in predicted:
                     center = prediction[0].mean(0)
                     if not any(cv.pointPolygonTest(box, tuple(center), False) >= 0 for box, _, _ in boxes):
@@ -297,18 +305,21 @@ def run(path):
                 boxes = []
             if clicks and not tracked:
                 lost = lost or monotonic()
-                if monotonic() - lost > 1.5:
+                if anchor is None and monotonic() - lost > 1.5:
                     clicks.clear()
                     anchor = None
                     saved = lost = None
             else:
                 clicks = tracked
                 saved = lost = None
-        view, label = render(photo, result, top, clicks if lost is None else [], boxes, colored)
+        view, label = render(photo, result, top, clicks if lost is None else [], boxes if automatic and anchor is None else [], colored)
         if lost is not None:
             projection = top if top is not None else np.linalg.inv(saved[1][0])
             pts = cv.perspectiveTransform(np.float32([clicks]), projection)[0].astype(int)
             cv.line(view, pts[0], pts[-1], (170,170,170), 3)
+            if anchor is not None:
+                outline = cv.perspectiveTransform(anchor[2][None], projection)[0].astype(int)
+                cv.polylines(view, [outline], True, (150,150,150), 1)
             label = "Tracking paused - gray shows last position"
         if top is not None:
             label = "B: return to click   " + label
@@ -320,6 +331,8 @@ def run(path):
             break
         if key == 32:
             frozen = not frozen
+        if key == ord("a"):
+            automatic = not automatic
         if key == ord("b"):
             top = overhead(photo, result[0]) if top is None and result and result[2] >= .32 else None
         if key == ord("r"):

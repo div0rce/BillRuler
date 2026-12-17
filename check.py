@@ -110,3 +110,15 @@ returned = list(objects(card(160), old))
 line = reacquire(boxes, returned, clicks)
 assert np.allclose(np.array(line)-clicks, [-1.7,0], atol=.03)
 assert not reacquire(boxes, returned*2, clicks)
+
+from bill import body, attach, transfer
+def colored_body(x):
+    frame = np.zeros_like(before)
+    cv.rectangle(frame,(x,130),(x+45,265),(195,248,125),-1)
+    return body(frame, (np.eye(3),))
+anchor = attach(colored_body(100), [np.float32([122,80]), np.float32([122,278])])
+assert anchor is not None
+for _ in range(50):
+    assert not transfer(anchor,None)
+assert not transfer(anchor,colored_body(100)*.5)
+assert np.allclose(transfer(anchor,colored_body(350)), [[372,80],[372,278]])
