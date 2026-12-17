@@ -314,9 +314,9 @@ def run(path):
             good = bool(found and found[2] >= .32)
             if camera:
                 # Search in the background when lost. Double-check while moving and every 2 seconds.
-                # If the two disagree, the search is right: it looks at the whole photo.
+                # If the two disagree, believe the search, unless a corner is covered and it had to guess.
                 fresh = finder.result(photo)
-                if fresh and fresh[2] >= .32 and (not good or fresh[3] == found[3] and np.abs(fresh[1] - found[1]).max() > 10):
+                if fresh and fresh[2] >= .32 and (not good or fresh[4].min() > .35 and np.abs(fresh[1] - found[1]).max() > 10):
                     found, good = fresh, True
                 moving = good and result and np.abs(found[1] - result[1]).max() > 4
                 if not good or moving or time.time() - checked > 2:

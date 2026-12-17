@@ -137,7 +137,7 @@ class Search:
     def work(self, photo, known):
         if known:
             # Check only the bill we follow, so two bills on the desk cannot fight.
-            _, corners, _, side = known
+            corners, side = known[1], known[3]
             self.found = lock(photo, corners, side) or find(photo, [side])
         else:
             self.found = find(photo)
@@ -151,7 +151,7 @@ class Search:
             return
         self.thread = None
         if self.found:
-            _, corners, _, side = self.found
+            corners, side = self.found[1], self.found[3]
             for before, after in zip(self.photos, self.photos[1:]):
                 corners = carry(before, after, corners, side)
             return align(photo, corners, 2, side)

@@ -98,6 +98,7 @@ def align(photo, corners, passes, side):
         guess = flat_frame @ whole[:2] + whole[2]
         corners = guess.copy()
         used = np.zeros(len(before), bool)
+        shown = np.zeros(4)
         for i, corner in enumerate(flat_frame):
             offset = np.abs(before - corner) / FLAT
             near = np.exp(-((offset / (.35, .64)) ** 2).sum(1))
@@ -105,8 +106,12 @@ def align(photo, corners, passes, side):
             # print around this corner is covered or outside the photo.
             faint = max(.3, 20 - near.sum())
             fit, miss = soft_affine(np.r_[before, flat_frame], np.r_[after, guess], np.r_[near, np.full(4, faint)])
-            corners[i] = corner @ fit[:2] + fit[2]
-            used |= (offset < .5).all(1) & (miss[:-4] < 3)
+            mine = (offset < .5).all(1) & (miss[:-4] < 3)
+            used |= mine
+            # How much of the print around this corner do we see? About .4 to 1 when it is in
+            # plain view, under .2 with a hand on it. A covered corner stays where it was.
+            shown[i] = mine.sum() / (np.abs(spots[:,0] - corner) / FLAT < .5).all(1).sum()
+            corners[i] = corner + np.clip((shown[i] - .2) / .15, 0, 1) * (corner @ fit[:2] + fit[2] - corner)
         last, corners = corners, cv.perspectiveTransform(np.float32(corners)[None], M)[0]
         if np.abs(corners - last).max() < 1:
             break  # settled, so another pass would change nothing
@@ -115,7 +120,7 @@ def align(photo, corners, passes, side):
     if not cv.isContourConvex(corners) or cv.contourArea(corners) < 3500:
         return
     support = cv.contourArea(cv.convexHull(before[used])) / np.prod(FLAT)
-    return cv.getPerspectiveTransform(corners, bill_plane), corners, support, side
+    return cv.getPerspectiveTransform(corners, bill_plane), corners, support, side, shown
 
 
 def soft_affine(before, after, trust):
@@ -144,15 +149,17 @@ def carry(before, photo, corners, side):
     ok = ok.ravel() > 0
     if ok.sum() < 12 or np.linalg.norm(end - start, axis=2)[ok].max() < .5:
         return corners  # nothing moved
-    H, mask = cv.findHomography(start[ok], end[ok], cv.RANSAC, 3)
-    if H is None or mask.sum() < .4 * ok.sum():
+    # Between two frames the motion is tiny, so shift, turn and stretch describe it. A homography
+    # would also fit the noise and throw a covered corner far away.
+    M, mask = cv.estimateAffine2D(start[ok], end[ok], ransacReprojThreshold=3)
+    if M is None or mask.sum() < .4 * ok.sum():
         return corners
-    return cv.perspectiveTransform(corners[None], H)[0]
+    return cv.transform(corners[None], M)[0]
 
 
 def stabilize(previous, current):
     """Smooth small jitter in the bill corners, but follow big moves at once."""
-    if not previous or not current or min(previous[2], current[2]) < .32 or previous[3:] != current[3:]:
+    if not previous or not current or min(previous[2], current[2]) < .32 or previous[3:4] != current[3:4]:
         return current
     corners = current[1]
     shift = np.linalg.norm(corners - previous[1], axis=1).max()
