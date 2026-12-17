@@ -28,3 +28,18 @@ for angle in (0, 30, 45):
     reading = pose(corners, size, estimated)
     print(angle, reading)
     assert np.allclose(reading, (angle,16), atol=.1)
+
+from bill import ref, render, objects
+scene = np.full((600,800), 150, np.uint8)
+scene[300:561,93:707] = cv.resize(ref,(614,261))
+cv.rectangle(scene,(200,40),(540,250),20,-1)
+for angle in (0, 25, 45):
+    R = cv.Rodrigues(np.array([np.radians(angle),0.,0.]))[0]
+    H = K @ np.column_stack((R[:,:2], [0,0,10]-R[:,:2]@[4,3])) @ np.diag([.01,.01,1])
+    photo = cv.cvtColor(cv.warpPerspective(scene,H,(800,600)), cv.COLOR_GRAY2BGR)
+    result = detect(photo)
+    assert result and result[2] >= .32
+    box, length, width = next(objects(photo,result))
+    print(angle, length, width)
+    assert np.allclose([length,width],[3.4,2.1],rtol=.05)
+    assert render(photo,result,True,list(box[:2]))[0].shape == photo.shape

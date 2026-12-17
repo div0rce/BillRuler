@@ -25,114 +25,130 @@ def detect(photo):
         return
     corners = cv.perspectiveTransform(np.float32([[[0, 0], [1, 0], [1, 1], [0, 1]]]) * size, H)[0]
     if cv.isContourConvex(corners):
-        return np.linalg.inv(H), corners
+        support = cv.contourArea(cv.convexHull(world[mask.ravel() > 0].astype("f"))) / size.prod()
+        if support >= .12 and cv.contourArea(corners) > 3500:
+            return np.linalg.inv(H), corners, support
 
 
 def measure(detection, clicks):
-    inverse, corners = detection
+    inverse, corners = detection[:2]
     a, b = cv.perspectiveTransform(np.float32([clicks]), inverse)[0]
     baseline = cv.norm(np.subtract(*clicks).astype(float)) * size[0] / cv.norm(corners[1] - corners[0])
     return cv.norm(a - b), baseline
 
 
-def show(photo):
-    scale = min(1, 800 / max(photo.shape[:2]))
-    photo = cv.resize(photo, (0, 0), fx=scale, fy=scale)
-    result = detect(photo)
-    if result is None:
-        cv.putText(photo, "No bill found", (15, 35), 0, 0.8, (0, 0, 255), 2)
+def objects(photo, result):
+    H, bill = result[:2]
+    gray = cv.cvtColor(photo, cv.COLOR_BGR2GRAY)
+    edges = cv.Canny(cv.GaussianBlur(gray, (5, 5), 0), 40, 110)
+    contours, hierarchy = cv.findContours(cv.dilate(edges, None), cv.RETR_CCOMP, cv.CHAIN_APPROX_SIMPLE)
+    for i, c in enumerate(contours):
+        if hierarchy[0,i,3] >= 0 or cv.contourArea(c) < 1200:
+            continue
+        x, y, w, h = cv.boundingRect(c)
+        if min(x, y, photo.shape[1]-x-w, photo.shape[0]-y-h) <= 1:
+            continue
+        if cv.intersectConvexConvex(cv.convexHull(c).astype("f"), bill)[0] > 0:
+            continue
+        flat = cv.perspectiveTransform(c.astype("f"), H)
+        rect = cv.minAreaRect(flat)
+        long, short = sorted(rect[1], reverse=True)
+        if cv.contourArea(flat) > .88 * long * short:
+            yield cv.boxPoints(rect), long, short
+
+
+def render(photo, result, top, clicks):
+    if not result:
+        return photo.copy(), "Show the full front of a flat $1 bill"
+    H, bill, support = result
+    h, w = photo.shape[:2]
+    frame = np.float32([[[0,0],[w,0],[w,h],[0,h]]])
+    if top and np.all(frame[0] @ H[2,:2] + H[2,2] > 0):
+        plane = cv.perspectiveTransform(frame, H)[0]
+        scale = min([w,h] / np.ptp(plane, axis=0))
+        x, y = [w/2,h/2] - scale * (plane.max(0) + plane.min(0))/2
+        projection = np.array([[scale,0,x],[0,scale,y],[0,0,1]])
+        view = cv.warpPerspective(photo, projection @ H, (w,h))
     else:
-        cv.polylines(photo, [result[1].astype(int)], True, (60, 220, 60), 2)
-    clicks = []
-
-    def click(event, x, y, flags, data):
-        if event != cv.EVENT_LBUTTONDOWN or result is None:
-            return
-        if len(clicks) == 2:
-            clicks.clear()
-        clicks.append((x, y))
+        projection = np.linalg.inv(H)
         view = photo.copy()
-        cv.line(view, clicks[0], clicks[-1], (0, 100, 255), 4)
+    def draw(points, color, text):
+        pts = cv.perspectiveTransform(np.float32([points]), projection)[0].round().astype(np.int32)
+        cv.polylines(view, [pts], len(pts)>2, color, 2, cv.LINE_AA)
+        cv.circle(view, pts[0], 3, color, -1)
+        if text:
+            pos = tuple(pts.mean(0).astype(int))
+            cv.putText(view, text, pos, 0, .52, (0,0,0), 4, cv.LINE_AA)
+            cv.putText(view, text, pos, 0, .52, color, 1, cv.LINE_AA)
+    draw([[0,0],[6.14,0],size,[0,2.61]], (60,230,70), "")
+    if support < .32:
+        return view, "Weak match - move closer or reduce glare"
+    for box, length, width in objects(photo, result):
+        draw(box, (0,235,255), f"{length:.2f} x {width:.2f} in")
+    label = "Bill found   Click two points on the same plane"
+    if clicks:
+        draw(clicks, (0,110,255), "")
         if len(clicks) == 2:
-            length, _ = measure(result, clicks)
-            cv.rectangle(view, (0, 0), (310, 46), (25, 25, 25), -1)
-            cv.putText(view, f"{length:.2f} in / {length*2.54:.2f} cm", (12, 31), 0, .8, (255, 255, 255), 2)
-        cv.imshow("BillRuler", view)
+            distance = cv.norm(clicks[1]-clicks[0])
+            label = f"{distance:.2f} in   /   {distance*2.54:.2f} cm"
+    return view, label
 
-    cv.imshow("BillRuler", photo)
-    cv.setMouseCallback("BillRuler", click)
-    while cv.waitKey(50) not in (27, ord("q")) and cv.getWindowProperty("BillRuler", cv.WND_PROP_VISIBLE) > 0:
-        pass
+
+def run(path):
+    camera = None
+    if path in ("iphone", "camera"):
+        if path == "iphone":
+            devices = cv.videoio_registry.enumerateDevices(cv.CAP_AVFOUNDATION)
+            phone = next((d for d in devices if "iPhone" in d.cam_name), None)
+            if phone is None:
+                sys.exit("iPhone unavailable. Check Continuity Camera and reconnect.")
+            print("Opening", phone.cam_name, flush=True)
+            camera = cv.VideoCapture(phone.cam_idx, phone.backend)
+        else:
+            camera = cv.VideoCapture(0)
+    else:
+        raw = cv.imread(path)
+        if raw is None:
+            sys.exit("Cannot read photo")
+    title = "BillRuler | Space: pause/resume   B: overhead   R: reset   Q: quit"
+    clicks = []
+    top = frozen = False
+    def click(event, x, y, flags, data):
+        if event == cv.EVENT_LBUTTONDOWN and result and result[2] >= .32 and not top and y < photo.shape[0]:
+            if len(clicks) == 2:
+                clicks.clear()
+            clicks.append(cv.perspectiveTransform(np.float32([[[x,y]]]), result[0])[0,0])
+    cv.namedWindow(title, cv.WINDOW_AUTOSIZE)
+    cv.setMouseCallback(title, click)
+    photo = None
+    while True:
+        if photo is None or (camera and not frozen):
+            if camera:
+                ok, raw = camera.read()
+                if not ok:
+                    sys.exit("No camera frames received")
+            scale = min(1, 800 / max(raw.shape[:2]))
+            photo = cv.resize(raw, (0,0), fx=scale, fy=scale)
+            result = detect(photo)
+        view, label = render(photo, result, top, clicks)
+        if top:
+            label = "B: return to click   " + label
+        view = cv.copyMakeBorder(view,0,38,0,0,cv.BORDER_CONSTANT)
+        cv.putText(view,label,(8,len(view)-12),0,min(.55,view.shape[1]/750),(255,255,255),1,cv.LINE_AA)
+        cv.imshow(title, view)
+        key = cv.waitKey(15)
+        if key in (27, ord("q")) or cv.getWindowProperty(title, cv.WND_PROP_VISIBLE) < 1:
+            break
+        if key == 32:
+            frozen = not frozen
+        if key == ord("b"):
+            top = not top
+        if key == ord("r"):
+            clicks.clear()
+    if camera:
+        camera.release()
     cv.destroyAllWindows()
 
 
-def webcam():
-    from pose import calibrate, pose, profile
-    camera = cv.VideoCapture(0)
-    views = []
-    K = None
-    message = "C: capture checkerboard   Space: measure   Q: quit"
-    while True:
-        ok, raw = camera.read()
-        if not ok:
-            sys.exit("Cannot open camera")
-        h, w = raw.shape[:2]
-        resolution = (800, round(800 * h / w))
-        frame = cv.resize(raw, resolution)
-        if K is None and profile.exists():
-            with np.load(profile) as saved:
-                if tuple(saved["shape"]) == (h, w):
-                    K, distortion = saved["K"], saved["distortion"]
-        photo = cv.undistort(frame, K, distortion) if K is not None and not views else frame
-        view = photo.copy()
-        label = message
-        if K is not None and not views:
-            result = detect(photo)
-            label = "Calibrated   Show bill   C: recalibrate   Space: measure"
-            if result:
-                corners = result[1]
-                cv.polylines(view, [corners.astype(int)], True, (60, 220, 60), 2)
-                estimate = pose(corners, size, K)
-                label = "Pose uncertain - flatten bill or move closer"
-                if estimate:
-                    tilt, distance = estimate
-                    label = f"Tilt {tilt:.1f} deg    Camera to center {distance:.1f} in    Space: measure"
-        cv.rectangle(view, (0, 0), (800, 36), (20, 20, 20), -1)
-        cv.putText(view, label, (10, 25), 0, .62, (255, 255, 255), 1, cv.LINE_AA)
-        cv.imshow("Webcam", view)
-        key = cv.waitKey(10)
-        if key in (27, ord("q")) or cv.getWindowProperty("Webcam", cv.WND_PROP_VISIBLE) < 1:
-            sys.exit()
-        if key == 32:
-            camera.release()
-            cv.destroyAllWindows()
-            return photo
-        if key == ord("c"):
-            found, points = cv.findChessboardCornersSB(frame, (9, 6))
-            if not found:
-                message = "Board missing - show all squares and press C"
-                continue
-            if any(np.mean(np.linalg.norm(points - v, axis=2)) < 15 for v in views):
-                message = "Change board angle or position and press C"
-                continue
-            views.append(points)
-            message = f"{len(views)}/10   Move and tilt board, then press C"
-            if len(views) == 10:
-                error, matrix, dist = calibrate(views, resolution)
-                views.clear()
-                if error < 1 and 200 < matrix[0, 0] < 3000:
-                    K, distortion = matrix, dist
-                    np.savez(profile, K=K, distortion=dist, shape=(h, w))
-                else:
-                    message = "Calibration failed - retry with varied angles"
-
-
 if __name__ == "__main__":
-    path = sys.argv[1] if len(sys.argv) > 1 else str(Path(__file__).with_name("ruler.jpg"))
-    if path == "camera":
-        photo = webcam()
-    else:
-        photo = cv.imread(path)
-        if photo is None:
-            sys.exit("Cannot read photo")
-    show(photo)
+    run(sys.argv[1] if len(sys.argv)>1 else str(Path(__file__).with_name("ruler.jpg")))
