@@ -62,8 +62,9 @@ class Scene:
         c / (c - h) times too big when you pretend it lies on the table.
         """
         camera = -self.t[2]  # the camera is the origin, so t is its place in inches
-        height = self.inches(clicks)[:, 2]
-        return np.max(np.abs(height / np.maximum(camera - height, 1e-6)))
+        # Nothing can be below the table. A negative height is only the network's error.
+        height = np.maximum(self.inches(clicks)[:, 2], 0)
+        return np.max(height / np.maximum(camera - height, 1e-6))
 
 
 def choose(homography, scenes, clicks, tolerance=.05):

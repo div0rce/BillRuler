@@ -11,13 +11,25 @@ from pathlib import Path
 import cv2 as cv
 import numpy as np
 
-from bill import detect, measure
+from bill import measure
+from card import find_card
+from finder import detect
 from recon import Scene, choose, reconstruct
+from screen import BACK, GREEN, ORANGE, WHITE, write
 
 TITLE = "BillRuler 3D"
 PANEL = (660, 560)  # width and height of the photo panel and of the 3D panel
-KEYS = "Click 2 points   Drag: orbit   1-9: cloud   H: height colors   S: spin   R: reset   Q: quit"
-COLORS = [(170, 170, 170), (60, 230, 70), (0, 190, 255), (255, 150, 60), (200, 110, 255), (80, 110, 255)]
+KEYS = "Click 2 points   Drag: orbit   1-9: cloud   S: spin   +/-: zoom   R: reset   Q: quit"
+COLORS = [(170, 170, 170), GREEN, (0, 190, 255), (255, 150, 60), (200, 110, 255), (80, 110, 255)]
+
+
+def find_ruler(photo):
+    """The bill, or else a card."""
+    bill = detect(photo)
+    if bill and bill[2] >= .32:  # same confidence rule as the live view
+        return bill
+    card = find_card(photo)
+    return card and (*card, 1, "card")
 
 
 def load(path, longest=1200):
@@ -35,11 +47,11 @@ def load(path, longest=1200):
     if len({p.shape for p in photos}) > 1:
         sys.exit("Photos must all have the same size and orientation")
     for i, photo in enumerate(photos):
-        bill = detect(photo)
-        if bill and bill[2] >= .32:  # same confidence rule as the live view
+        bill = find_ruler(photo)
+        if bill:
             order = [i] + [j for j in range(len(photos)) if j != i]
             return [photos[j] for j in order], names[i], bill
-    sys.exit("No clear $1 bill found. Show the full front of a flat bill")
+    sys.exit("No ruler found. Lay a $1 bill, a $100 bill or a bank card flat in view")
 
 
 def readings(bill, scenes, clicks):
@@ -51,11 +63,6 @@ def readings(bill, scenes, clicks):
     return rows
 
 
-def height_colors(z):
-    """Blue is the table and red is 4 inches above it."""
-    return cv.applyColorMap(np.uint8(np.clip(z / 4, 0, 1) * 255)[:, None], cv.COLORMAP_TURBO)[:, 0]
-
-
 class View:
     """Everything on screen. draw() has no side effects, so it can be saved to a file."""
 
@@ -63,7 +70,7 @@ class View:
         self.photo, self.bill = photo, bill
         self.scenes, self.notes, self.clouds = [], {}, {}
         self.clicks, self.shown = [], 0
-        self.heights, self.spin, self.busy = False, False, True
+        self.spin, self.busy = False, True
         self.yaw, self.pitch, self.zoom, self.drag = -.5, .9, 1., None
         self.fit = min(PANEL[0] / photo.shape[1], PANEL[1] / photo.shape[0])
 
@@ -87,7 +94,7 @@ class View:
         return np.c_[x * size + PANEL[0] / 2, PANEL[1] / 2 - up * size], near
 
     def draw_cloud(self):
-        panel = np.full((PANEL[1], PANEL[0], 3), 24, np.uint8)
+        panel = np.full((PANEL[1], PANEL[0], 3), BACK, np.uint8)
         if not self.scenes:
             return panel
         scene = self.scenes[min(self.shown, len(self.scenes) - 1)]
@@ -97,32 +104,36 @@ class View:
         spots, near = self.project(points, center, span)
         order = np.argsort(near)  # far points first, so near ones cover them
         spots = spots[order].round().astype(int)
-        colors = (height_colors(points[:, 2]) if self.heights else colors)[order]
-        for dx in (0, 1, 2):
-            for dy in (0, 1, 2):
+        colors = colors[order]
+        drawn = np.zeros(panel.shape[:2], np.uint8)
+        for dx in (0, 1):
+            for dy in (0, 1):
                 x, y = spots[:, 0] + dx, spots[:, 1] + dy
                 ok = (x >= 0) & (x < PANEL[0]) & (y >= 0) & (y < PANEL[1])
                 panel[y[ok], x[ok]] = colors[ok]
+                drawn[y[ok], x[ok]] = 1
+        # Points spread apart when seen from the side or zoomed. Grow them into the small gaps.
+        for _ in range(int(np.ceil(2 * self.zoom))):
+            gaps = (cv.boxFilter(drawn, cv.CV_16S, (3, 3), normalize=False) >= 3) & (drawn == 0)
+            count = np.maximum(cv.boxFilter(drawn, cv.CV_32F, (3, 3), normalize=False), 1)
+            total = cv.boxFilter(np.float32(panel * drawn[:, :, None]), -1, (3, 3), normalize=False)
+            panel[gaps] = (total[gaps] / count[gaps][:, None]).astype(np.uint8)
+            drawn[gaps] = 1
         if self.clicks:
             ends = self.project(scene.inches(self.clicks), center, span)[0].round().astype(int)
-            cv.line(panel, ends[0], ends[-1], (0, 110, 255), 3, cv.LINE_AA)
+            cv.line(panel, ends[0], ends[-1], ORANGE, 3, cv.LINE_AA)
             for end in ends:
                 cv.circle(panel, end, 6, (255, 255, 255), -1, cv.LINE_AA)
         write(panel, scene.name, (12, 24))
         return panel
 
     def draw_photo(self):
-        panel = np.full((PANEL[1], PANEL[0], 3), 24, np.uint8)
+        panel = np.full((PANEL[1], PANEL[0], 3), BACK, np.uint8)
         small = cv.resize(self.photo, None, fx=self.fit, fy=self.fit, interpolation=cv.INTER_AREA)
-        if self.heights and self.scenes:
-            scene = self.scenes[min(self.shown, len(self.scenes) - 1)]
-            small = small // 2
-            for spot, color in zip((scene.pixels * self.fit).astype(int), height_colors(self.clouds[scene][0][:, 2])):
-                cv.circle(small, spot, 2, color.tolist(), -1)
-        cv.polylines(small, [(self.bill[1] * self.fit).round().astype(np.int32)], True, (60, 230, 70), 2, cv.LINE_AA)
+        cv.polylines(small, [(self.bill[1] * self.fit).round().astype(np.int32)], True, GREEN, 2, cv.LINE_AA)
         if self.clicks:
             ends = (np.array(self.clicks) * self.fit).round().astype(int)
-            cv.line(small, ends[0], ends[-1], (0, 110, 255), 3, cv.LINE_AA)
+            cv.line(small, ends[0], ends[-1], ORANGE, 3, cv.LINE_AA)
             for end in ends:
                 cv.circle(small, end, 6, (255, 255, 255), -1, cv.LINE_AA)
         panel[:small.shape[0], :small.shape[1]] = small[:PANEL[1], :PANEL[0]]
@@ -130,12 +141,12 @@ class View:
 
     def draw(self):
         view = np.hstack([self.draw_photo(), self.draw_cloud()])
-        table = np.full((268, view.shape[1], 3), 14, np.uint8)
+        table = np.full((268, view.shape[1], 3), BACK, np.uint8)
         y = 28
         if len(self.clicks) == 2:
             rows = readings(self.bill, self.scenes, self.clicks)
             inches, source, miss = choose(rows[1][1], self.scenes, self.clicks)
-            write(table, f"{inches:.2f} in", (14, 36), (255, 255, 255), 1.1, 2)
+            write(table, f"{inches:.2f} in", (14, 38), WHITE, 34, 700)
             write(table, verdict(source, miss), (270, 32), (255, 255, 255))
             y = 68
             longest = max(row[1] for row in rows)
@@ -153,7 +164,7 @@ class View:
             write(table, "Click two points on the photo", (14, y), (255, 255, 255))
             y += 26
         for method, note in self.notes.items():
-            write(table, f"{method}: {note}", (14, y), (120, 120, 120))
+            write(table, note if note.startswith(method) else f"{method}: {note}", (14, y), (120, 120, 120))
             y += 26
         status = "Reconstructing...   " if self.busy else ""
         write(table, status + KEYS, (14, 258), (0, 200, 255) if self.busy else (150, 150, 150))
@@ -174,10 +185,6 @@ class View:
             self.drag = x, y
         elif event == cv.EVENT_LBUTTONUP:
             self.drag = None
-
-
-def write(image, text, at, color=(255, 255, 255), scale=.52, thickness=1):
-    cv.putText(image, text, at, 0, scale, color, thickness, cv.LINE_AA)
 
 
 def verdict(source, miss):
@@ -212,8 +219,6 @@ def show(view, photos, name="", vggt_path=None):
             break
         if ord("1") <= key <= ord("9"):
             view.shown = key - ord("1")
-        if key == ord("h"):
-            view.heights = not view.heights
         if key == ord("s"):
             view.spin = not view.spin
         if key == ord("r"):
@@ -221,17 +226,6 @@ def show(view, photos, name="", vggt_path=None):
         if key in (ord("="), ord("-")):
             view.zoom *= 1.1 if key == ord("=") else 1 / 1.1
     cv.destroyWindow(TITLE)
-
-
-def show_frame(frame):
-    """Open the 3D view on one webcam frame. Returns False when no bill is clear."""
-    scale = min(1, 1200 / max(frame.shape[:2]))
-    photo = cv.resize(frame, None, fx=scale, fy=scale, interpolation=cv.INTER_AREA)
-    bill = detect(photo)
-    if not bill or bill[2] < .32:
-        return False
-    show(View(photo, bill), [photo])
-    return True
 
 
 def main():
