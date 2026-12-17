@@ -8,6 +8,7 @@ import time
 import cv2 as cv
 import numpy as np
 
+SPREAD = .2  # the spots must cover this part of the photo
 FOCAL = 1.2  # focal length of the phone in picture widths, measured from the card
 
 
@@ -50,20 +51,26 @@ class Table:
             # RANSAC ignores spots on hands and on tall things, which do not move like the table.
             M, mask = cv.findHomography(places, spots, cv.RANSAC, 2.5)
             if M is not None and mask.sum() >= max(12, .4 * len(spots)):
-                self.H = np.linalg.inv(M)
                 keep = mask.ravel() > 0
                 spots, places = spots[keep], places[keep]
+                # Spots in one small patch say little about the rest of the table, so they must be spread out.
+                if cv.contourArea(cv.convexHull(spots)) > SPREAD * photo.shape[0] * photo.shape[1]:
+                    self.H = np.linalg.inv(M)
         self.spots, self.places = spots, places
 
     def seed(self, photo, hide):
-        """Pick up to 200 fresh spots, but none on the bill."""
+        """Pick up to 200 fresh spots, but none on the bill. While it moves, keep the old ones too."""
+        if not self.moving:
+            self.spots, self.places = self.spots[:0], self.places[:0]
         mask = np.full(photo.shape[:2], 255, np.uint8)
         cv.fillConvexPoly(mask, np.int32(hide), 0)
         mask = cv.erode(mask, np.ones((25, 25)))
-        spots = cv.goodFeaturesToTrack(cv.cvtColor(photo, cv.COLOR_BGR2GRAY), 200, .01, 12, mask=mask)
+        for spot in self.spots:
+            cv.circle(mask, np.int32(spot).tolist(), 12, 0, -1)
+        spots = cv.goodFeaturesToTrack(cv.cvtColor(photo, cv.COLOR_BGR2GRAY), 200, .002, 12, mask=mask)
         if spots is not None:
-            self.spots = spots[:, 0]
-            self.places = cv.perspectiveTransform(spots, self.H)[:, 0]
+            self.spots = np.r_[self.spots, spots[:, 0]]
+            self.places = np.r_[self.places, cv.perspectiveTransform(spots, self.H)[:, 0]]
         self.seeded = time.time()
 
     def still(self):
@@ -79,10 +86,10 @@ class Table:
         """New frame and bill (or None) -> (matrix, home corners in pixels, support, side) or None."""
         now = time.time()
         if bill:
-            if self.H is None or bill[3:4] != self.side:
+            if self.home is None or bill[3:4] != self.side or self.H is None and self.moving:
                 self.start(plane, now)
                 self.since = now
-            else:
+            elif self.H is not None:
                 corners = cv.perspectiveTransform(bill[1][None], self.H)[0]
                 if np.abs(corners - self.corners).max() > 3:
                     self.corners, self.since = corners, now
@@ -95,6 +102,7 @@ class Table:
                 # their old places here, or a slow move would never look like a move.
                 self.H, self.home, self.side = bill[0], plane, bill[3:4]
         if self.H is None:
+            self.home = None  # no ruler and no table: start over at the next ruler
             return
         if len(self.spots) < 60 and now - self.seeded > .2 or not self.moving and now - self.seeded > 5:
             self.seed(photo, bill[1] if bill else np.zeros((3, 2)))

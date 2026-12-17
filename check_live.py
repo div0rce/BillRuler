@@ -209,6 +209,20 @@ def test_phone_moves():
     assert worst < 8 and long < 3
 
 
+def test_phone_moves_over_a_plain_table():
+    """Few spots on the table must not look like a bill that moves. The charts showed this bug."""
+    live = start()
+    click_bar(live, phone())
+    worst = 0
+    for i in range(200):
+        eye = phone(40 + 9 * np.sin(i/20), 0, 420, 0, 10 * np.sin(i/15))
+        now = feed(live, scene(eye, card=(-60, -95, 10)))
+        worst = max(worst, np.abs(outline(now) - see(eye, flat(bill_plane, 0, 0))).max())
+        assert not now.moving, f"frame {i}: the bill never moved"
+    print(f"  never called moving, outline off by at most {worst:.1f} px")
+    assert worst < 8
+
+
 def test_hand_covers_a_corner():
     """A covered corner must stay where it was."""
     live, worst = start(), 0
