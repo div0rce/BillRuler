@@ -74,7 +74,7 @@ def card_fit(view, now):
     """A real card has one focal length where its sides have the right shape."""
     h, w = now.photo.shape[:2]
     miss = np.array([misfit(now.bill[1], focal * w, w, h) for focal in FOCALS]) * 100
-    area = panel(view, "1  Card shape test", "are the sides equal and square, per focal length?", f"{miss.min():.1f}% off")
+    area = panel(view, "1  Card shape test", "are its sides equal and square? (by focal length)", f"{miss.min():.1f}% off")
     top = max(12, miss.max())
     curve(area, FOCALS[[0, -1]], [7, 7], FOCALS[[0, -1]], (0, top), DIM, 1)
     points = curve(area, FOCALS, miss, FOCALS[[0, -1]], (0, top), GREEN)
@@ -144,7 +144,7 @@ class Charts:
         area = panel(view, "3  Camera pose", "tilt, last 10 s.  K^-1 H^-1 = [r1 r2 t]", f"{self.tilts[-1][1]:.0f} degrees")
         times, values = np.transpose(self.tilts)
         curve(area, [0, 1], [45, 45], (0, 1), (0, 70), DIM, 1)
-        write(area, "45, the goal", (2, area.shape[0] * 25 / 70 - 4), DIM, 11)
+        write(area, "goal: works up to 45", (2, area.shape[0] * 25 / 70 + 14), DIM, 11)
         curve(area, times - clock, values, (-10, 0), (0, 70), BLUE)
 
     def length(self, view, now, clock):

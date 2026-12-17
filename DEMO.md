@@ -19,6 +19,27 @@ moves on by itself. Right arrow skips a step, left arrow goes back.
 | 9 | Press **C** again | And back. Front and back of the $1 and the $100 work. |
 | 10 | Press **M**, then move the phone around | It takes 8 photos from different places. Then it compares our homography with COLMAP, the classical 3D method, and DA3 and VGGT, the new AI methods. |
 
+## The charts at the bottom (press D to hide them)
+
+They show what the computer works out right now, in the order of the method.
+
+| Chart | What to say |
+|---|---|
+| 1 Feature matching | The bill laid flat. Each dot is a detail of the print. Green was found in the camera picture, red was not. Cover part of the bill: those dots turn red, and the rest still finds it. |
+| 1 Card shape test | Only with a card. A card has no known print, so we ask: for which focal length are its sides at a right angle and in the right ratio? The lowest point is the answer. |
+| 2 Homography | How many mm one pixel is worth at each spot. Far away (yellow) a pixel covers more table. The 3 x 3 numbers are the homography H. |
+| 3 Camera pose | The tilt of the phone, worked out from H and the camera matrix K. 45 degrees is the goal in the proposal. |
+| 4 Result | Green is our length, orange is the simple method with one scale. Tilt the phone: orange moves away, green stays. The two gray lines are 5% above and below ours. |
+
+In the comparison window:
+
+| Chart | What to say |
+|---|---|
+| 1 Depth | What the selected method thinks is near (yellow) and far (purple). |
+| 2 Test on the ruler | Each method measures the ruler itself. We know its true length, so this is a real error. |
+| 3 Height along your line | How high the surface is between your two points. The homography always says 0. |
+| 4 When does flat fail? | A point at height h, seen by a camera at height c, looks c / (c - h) times too big. Each dot is what one method says about your points. Above 5% the app switches to 3D. |
+
 ## In the comparison window
 
 COLMAP needs a minute or two. Start talking while it works.

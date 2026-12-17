@@ -437,6 +437,25 @@ def test_random_keys_and_mouse():
         folder.rmdir()
 
 
+def test_charts():
+    """The numbers in the charts must be the true ones, and drawing them must be quick."""
+    import charts
+    live, screen, times = start(), Screen(), []
+    screen.relief.working = False
+    click_bar(live, phone())
+    off = 0
+    for i in range(90):
+        tilt = 40 + 12 * np.sin(i / 20)
+        now = feed(live, scene(phone(tilt)))
+        off = max(off, abs(charts.tilt_now(now) - tilt))
+        begin = time.perf_counter()
+        row = screen.charts.draw(1202, now)
+        times.append(time.perf_counter() - begin)
+    assert row.shape == (charts.HIGH, 1202, 3)
+    print(f"  tilt off by at most {off:.1f} degrees, {1000 * np.median(times):.1f} ms to draw")
+    assert off < 3 and np.median(times) < .012
+
+
 def test_guided_demo(card=False):
     """Do what DEMO.md says, step by step, and see every step being ticked off."""
     script = re.findall(r"^\| (\d+) \| (.+?) \|", Path("DEMO.md").read_text(), re.M)
